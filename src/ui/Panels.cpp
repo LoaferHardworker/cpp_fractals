@@ -66,15 +66,48 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     // --- параметры ---
     ImGui::SeparatorText("params");
     for (auto& p : doc.params) {
-        bool ch = false;
-        if (p.kind == ParamKind::Complex) {
-            float v[2] = {p.re, p.im};
-            ch = ImGui::DragFloat2(p.name.c_str(), v, 0.005f, p.minv, p.maxv, "%.4f");
-            p.re = v[0]; p.im = v[1];
-        } else {
-            ch = ImGui::SliderFloat(p.name.c_str(), &p.re, p.minv, p.maxv, "%.4f");
+        // Заголовок параметра
+        ImGui::PushID(p.name.c_str());
+        
+        if (ImGui::CollapsingHeader(p.name.c_str())) {
+            ImGui::Indent();
+            
+            if (p.kind == ParamKind::Complex) {
+                // Два float с точным вводом
+                float v[2] = {p.re, p.im};
+                if (ImGui::DragFloat2("value", v, 0.005f, p.minv, p.maxv, "%.4f")) {
+                    p.re = v[0]; p.im = v[1];
+                    act.paramsChanged = true;
+                }
+                // Точный ввод клавиатурой
+                if (ImGui::InputFloat2("exact", v)) {
+                    p.re = v[0]; p.im = v[1];
+                    act.paramsChanged = true;
+                }
+            } else {
+                // Один float
+                if (ImGui::DragFloat("value", &p.re, 0.01f, p.minv, p.maxv, "%.4f"))
+                    act.paramsChanged = true;
+                if (ImGui::InputFloat("exact", &p.re))
+                    act.paramsChanged = true;
+            }
+            
+            // Пределы слайдера
+            float limits[2] = {p.minv, p.maxv};
+            if (ImGui::DragFloat2("limits", limits, 0.1f)) {
+                p.minv = limits[0];
+                p.maxv = limits[1];
+                // клампим текущее значение
+                p.re = std::clamp(p.re, p.minv, p.maxv);
+                if (p.kind == ParamKind::Complex)
+                    p.im = std::clamp(p.im, p.minv, p.maxv);
+                act.paramsChanged = true;
+            }
+            
+            ImGui::Unindent();
         }
-        if (ch) act.paramsChanged = true;
+        
+        ImGui::PopID();
     }
 
     // --- качество / итерации / раскраска ---

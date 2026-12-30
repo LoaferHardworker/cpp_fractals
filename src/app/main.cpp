@@ -87,6 +87,13 @@ static bool tryCompileAndBuild(Document& doc, const FractalDef& def,
 
         for (const auto& nv : res.newVars)
             doc.ensure(nv);
+
+        auto it = std::remove_if(doc.params.begin(), doc.params.end(),
+            [&](const Param& p) {
+                return std::find(res.usedVars.begin(), res.usedVars.end(), p.name) == res.usedVars.end();
+            });
+        doc.params.erase(it, doc.params.end());
+
         doc.assignSlots();
 
         if (res.nonHolomorphic)
@@ -230,11 +237,11 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (ui.exprEdited && now - ui.lastEdit > 0.25) {   // дебаунс символьного ввода
-            ui.exprEdited = false;
-            doc.expression = ui.exprBuf;
-            act.rebuild = true;
-        }
+        // if (ui.exprEdited && now - ui.lastEdit > 0.25) {   // дебаунс символьного ввода
+        //     ui.exprEdited = false;
+        //     doc.expression = ui.exprBuf;
+        //     act.rebuild = true;
+        // }
 
         if (act.rebuild) {
             if (def->kind == FractalKind::NewtonExpr)

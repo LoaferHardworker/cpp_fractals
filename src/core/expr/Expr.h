@@ -14,11 +14,12 @@ using Symbols = std::map<std::string, Symbol>;
 
 struct Result {
     bool ok = false;
-    std::string glsl;                     // готовое тело f_df(vec2 z) -> vec4
+    std::string glsl;
     std::string error;
-    int errorPos = -1;                    // позиция в исходной строке
-    std::vector<std::string> newVars;     // имена, под которые надо создать параметры
-    bool nonHolomorphic = false;          // abs/conj/re/im использованы
+    int errorPos = -1;
+    std::vector<std::string> newVars;      // новые имена для создания
+    std::vector<std::string> usedVars;     // ВСЕ имена, встреченные в формуле
+    bool nonHolomorphic = false;
 };
 
 // syms пополняется неизвестными именами; слоты выделяются последовательно

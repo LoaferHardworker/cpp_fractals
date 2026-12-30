@@ -229,6 +229,7 @@ struct Gen {
     std::string err;
     int errPos = -1;
     bool nonHol = false;
+    std::vector<std::string> usedVars;
 
     void fail(const std::string& m, int p) {
         if (err.empty()) { err = m; errPos = p; }
@@ -282,6 +283,8 @@ struct Gen {
             if (s == "i")  return konst(0, 1);
             if (s == "pi") return konst(3.14159265358979323846, 0);
             if (s == "e")  return konst(2.71828182845904523536, 0);
+
+            usedVars.push_back(s);
 
             auto it = syms->find(s);
             if (it == syms->end()) {
