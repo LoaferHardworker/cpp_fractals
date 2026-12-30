@@ -237,6 +237,8 @@ int main(int argc, char** argv) {
         }
 
         if (act.rebuild) {
+            if (def->kind == FractalKind::NewtonExpr)
+                doc.expression = ui.exprBuf;
             if (tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
                 dirty = true;                              // uniform'ы те же — программа новая
                 gpuTimer.invalidate();

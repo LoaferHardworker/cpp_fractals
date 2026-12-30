@@ -33,8 +33,15 @@ void scanFractals(const std::string& shaderRoot) {
     g_defs.clear();
 
     // Встроенные записи
-    g_defs.push_back({"newton_expr", "Newton (formula)", FractalKind::NewtonExpr,
-                      "newton.frag", "", {}, 3.2 / 800.0, 256});
+    FractalDef newtonExpr;
+    newtonExpr.id = "newton_expr";
+    newtonExpr.title = "Newton (formula)";
+    newtonExpr.kind = FractalKind::NewtonExpr;
+    newtonExpr.fragTemplate = "newton.frag";
+    newtonExpr.params = {{"relaxation", 1.0f, 0.f, 0.1f, 2.0f, false}};  // relax всегда на слоте 0
+    newtonExpr.defaultUpp = 3.2 / 800.0;
+    newtonExpr.defaultMaxIter = 256;
+    g_defs.push_back(newtonExpr);
 
     FractalDef julia;
     julia.id = "julia"; julia.title = "Julia z^2+c";
