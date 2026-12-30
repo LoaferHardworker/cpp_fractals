@@ -13,15 +13,15 @@
 #include "ui/Panels.h"
 
 #include <GLFW/glfw3.h>
+#include <imgui.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <imgui.h>
 #include <string>
 #include <vector>
 
-static constexpr int kTileSide = 512;
+static constexpr int kTileSide = 512;   // 0.26 Mpx на draw call — заведомо ниже порога TDR
 
 static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float effScale) {
     FractalUniforms u{};
@@ -30,7 +30,7 @@ static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float e
     u.center[0] = float(doc.camera.cx);
     u.center[1] = float(doc.camera.cy);
     u.scale = float(doc.camera.unitsPerPixel / effScale);
-    u.unitsPerPixel = float(doc.camera.unitsPerPixel);
+    u.unitsPerPixel = float(doc.camera.unitsPerPixel);   // не зависит от качества
     u.maxIter = doc.maxIter;
     u.eps = doc.eps;
     u.colorMode = doc.colorMode;
@@ -145,8 +145,9 @@ int main(int argc, char** argv) {
     Quality quality;
 
     bool dirty = true;
-    int shot = 0;
     float lastEff = -1.f;
+    FractalUniforms uLast{};          // что фактически нарисовано в интерактивной цели
+    bool uLastValid = false;
     double prevT = glfwGetTime(), titleT = 0, fps = 60;
     const double baseUpp = Camera{}.unitsPerPixel;
 
@@ -161,52 +162,59 @@ int main(int argc, char** argv) {
         int fbW = ctx.width(), fbH = ctx.height();
         if (!fbW || !fbH) { ctx.present(); continue; }
 
-        // --- UI ---
+        // ---------- UI: панели ----------
         imgui.beginFrame();
+        ImGuiIO& io = ImGui::GetIO();
         UiActions act;
         drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp);
 
-        // --- канвас ---
+        // ---------- UI: канвас = фоновое окно во весь экран ----------
+        // Размер задаём КАЖДЫЙ кадр явно: окно ImGui без явного размера
+        // подгоняется под содержимое, а содержимое берётся из размера окна —
+        // эта циклическая зависимость и давала крошечный cv и мыльную картинку.
+        ImGui::SetNextWindowPos(ImVec2(0.f, 0.f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::Begin("Canvas", nullptr,
-            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
-            ImGuiWindowFlags_NoCollapse);
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
+            ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus |
+            ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoSavedSettings);
         ImVec2 org = ImGui::GetCursorScreenPos();
         ImVec2 av  = ImGui::GetContentRegionAvail();
-        ImVec2 fs  = ImGui::GetIO().DisplayFramebufferScale;
+        ImVec2 fbs = io.DisplayFramebufferScale;
         CanvasRect cv;
-        cv.w = std::max(1.0f, av.x * fs.x);
-        cv.h = std::max(1.0f, av.y * fs.y);
-        cv.x = org.x * fs.x;
-        cv.y = fbH - (org.y + av.y) * fs.y;
+        cv.w = std::max(1.0, double(av.x) * fbs.x);
+        cv.h = std::max(1.0, double(av.y) * fbs.y);
+        cv.x = double(org.x) * fbs.x;
+        cv.y = double(fbH) - (double(org.y) + av.y) * fbs.y;   // единственный переворот Y
         ImGui::Image((ImTextureID)(intptr_t)renderer.texture(), av, ImVec2(0, 1), ImVec2(1, 0));
         bool hovered = ImGui::IsItemHovered();
         ImGui::End();
         ImGui::PopStyleVar();
 
-        // --- ввод ---
-        ImGuiIO& io = ImGui::GetIO();
+        // ---------- ввод ----------
         InputFrame in;
-        in.mouseX = io.MousePos.x * fs.x;
-        in.mouseY = fbH - io.MousePos.y * fs.y;
+        in.mouseX = double(io.MousePos.x) * fbs.x;
+        in.mouseY = double(fbH) - double(io.MousePos.y) * fbs.y;
         in.mouseDown = io.MouseDown[0];
         in.hovered = hovered;
-        in.wheel = io.MouseWheel;
+        in.wheel = double(io.MouseWheel);
         bool changed = input.update(doc, cv, in, dt);
 
-        if (!io.WantTextInput) {
+        if (!io.WantTextInput) {                    // стрелки не едут, пока печатаешь формулу
             double dx = 0, dy = 0, sp = 700.0 * dt;
             if (ImGui::IsKeyDown(ImGuiKey_LeftArrow))  dx += sp;
             if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) dx -= sp;
             if (ImGui::IsKeyDown(ImGuiKey_DownArrow))  dy += sp;
             if (ImGui::IsKeyDown(ImGuiKey_UpArrow))    dy -= sp;
-            if (dx || dy) { panByPixels(doc.camera, dx, dy); changed = true; }
-            ScreenPt mid{cv.w * 0.5, cv.h * 0.5};
-            if (ImGui::IsKeyDown(ImGuiKey_Equal)) input.addScrollAt(dt * 8.0, mid);
-            if (ImGui::IsKeyDown(ImGuiKey_Minus)) input.addScrollAt(-dt * 8.0, mid);
+            if (dx != 0 || dy != 0) { panByPixels(doc.camera, dx, dy); changed = true; }
+            ScreenPt mid{ cv.w * 0.5, cv.h * 0.5 };
+            if (ImGui::IsKeyDown(ImGuiKey_Equal))  input.addScrollAt(dt * 8.0, mid);
+            if (ImGui::IsKeyDown(ImGuiKey_Minus))  input.addScrollAt(-dt * 8.0, mid);
         }
 
-        // --- действия из UI ---
+        // ---------- действия из панели ----------
         if (act.switchTo >= 0 && size_t(act.switchTo) < defs.size()) {
             curIdx = size_t(act.switchTo);
             def = &defs[curIdx];
@@ -222,7 +230,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (ui.exprEdited && now - ui.lastEdit > 0.25) {
+        if (ui.exprEdited && now - ui.lastEdit > 0.25) {   // дебаунс символьного ввода
             ui.exprEdited = false;
             doc.expression = ui.exprBuf;
             act.rebuild = true;
@@ -230,7 +238,7 @@ int main(int argc, char** argv) {
 
         if (act.rebuild) {
             if (tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
-                dirty = true;
+                dirty = true;                              // uniform'ы те же — программа новая
                 gpuTimer.invalidate();
             }
         }
@@ -242,6 +250,8 @@ int main(int argc, char** argv) {
             changed = true;
         }
 
+        if (act.paramsChanged) changed = true;             // слайдер => интерактивное качество
+
         if (act.exportNow) {
             int ss = 1 << ui.ssIndex;
             long long ew = (long long)ui.exportW * ss;
@@ -250,41 +260,50 @@ int main(int argc, char** argv) {
                 ui.warning = "слишком большой кадр (>64 Mpx)";
             } else {
                 renderer.ensureTarget(int(ew), int(eh));
-                float es = float(double(ew) / cv.w);
+                float es = float(double(ew) / cv.w);       // та же область, что на экране
                 renderer.draw(shader, makeUniforms(doc, int(ew), int(eh), es),
                               kTileSide, /*syncTiles=*/true);
                 std::vector<uint8_t> px;
                 renderer.readPixels(px);
                 savePngSupersampled(ui.exportPath, ui.exportW, ui.exportH, ss, px.data());
                 gpuTimer.invalidate();
-                dirty = true;
+                dirty = true;                              // вернуть интерактивную цель
             }
         }
 
         if (changed) { quality.touch(now); dirty = true; }
 
+        // ---------- рендер интерактивной цели ----------
         float eff = quality.effectiveScale(now, int(cv.w), int(cv.h));
-        if (eff != lastEff) { lastEff = eff; dirty = true; gpuTimer.invalidate(); }
+        if (eff != lastEff) { lastEff = eff; gpuTimer.invalidate(); }
 
         int tw = std::max(1, int(cv.w * eff));
         int th = std::max(1, int(cv.h * eff));
-        if (tw != renderer.targetW() || th != renderer.targetH()) {
-            dirty = true; gpuTimer.invalidate();
-        }
 
-        if (dirty) {
+        // Перерисовываем тогда и только тогда, когда изменилось то, что видит шейдер.
+        // Это заодно чинит «мёртвую панель»: maxIter/coloring/слайдеры меняют doc
+        // напрямую, в обход UiActions, и раньше не помечали кадр грязным.
+        FractalUniforms u = makeUniforms(doc, tw, th, eff);
+        bool needDraw = dirty || !uLastValid ||
+                        std::memcmp(&u, &uLast, sizeof(u)) != 0;   // паддинга в struct нет
+        if (needDraw) {
             renderer.ensureTarget(tw, th);
             gpuTimer.begin();
-            renderer.draw(shader, makeUniforms(doc, tw, th, eff),
-                          kTileSide, eff >= quality.baseScale);
+            renderer.draw(shader, u, kTileSide, /*syncTiles=*/eff >= quality.baseScale);
             gpuTimer.end();
+            uLast = u;
+            uLastValid = true;
             dirty = false;
         }
 
         if (quality.isInteracting(now) && eff < quality.baseScale)
             quality.adaptToGpuTime(gpuTimer.takeMs());
 
-        imgui.endFrame();
+        // ---------- вывод ----------
+        // Никакого renderer.present(): единственный путь картинки на экран —
+        // ImGui::Image внутри полноэкранного канваса. Второй blit давал мыло.
+        imgui.prepareRender();
+        imgui.finishRender();
         ctx.present();
 
         fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;

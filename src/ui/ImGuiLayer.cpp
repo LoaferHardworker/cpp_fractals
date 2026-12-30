@@ -1,15 +1,14 @@
 #include "ui/ImGuiLayer.h"
-#include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <GLFW/glfw3.h>
 
 bool ImGuiLayer::init(GLFWwindow* w) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = "cpp_fractals_ui.ini";
-
     ImGui::StyleColorsDark();
 
     float xs = 1.f, ys = 1.f;
@@ -29,9 +28,17 @@ void ImGuiLayer::beginFrame() {
     ImGui::NewFrame();
 }
 
-void ImGuiLayer::endFrame() {
+void ImGuiLayer::prepareRender() {
     ImGui::Render();
+}
+
+void ImGuiLayer::finishRender() {
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+}
+
+void ImGuiLayer::endFrame() {
+    prepareRender();
+    finishRender();
 }
 
 void ImGuiLayer::shutdown() {

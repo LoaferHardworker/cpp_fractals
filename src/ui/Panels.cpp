@@ -12,7 +12,14 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
 
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Controls");
+    
+    // Добавляем флаги явно (хотя по умолчанию они и так есть)
+    ImGuiWindowFlags flags = ImGuiWindowFlags_None;
+    // ImGuiWindowFlags_NoCollapse = нельзя сворачивать
+    // ImGuiWindowFlags_NoMove = нельзя двигать
+    // ImGuiWindowFlags_NoResize = нельзя менять размер
+    
+    ImGui::Begin("Controls", nullptr, flags);
 
     // --- выбор фрактала ---
     int curIdx = 0;
