@@ -61,6 +61,8 @@ static bool applyFractal(Document& doc, const FractalDef& def, UiState& ui) {
         doc.expression = ui.exprBuf[0] ? ui.exprBuf : "z^3 - 1";
         std::strncpy(ui.exprBuf, doc.expression.c_str(), sizeof(ui.exprBuf) - 1);
     }
+    if (def.kind != FractalKind::Escape && !doc.params.empty())
+        doc.params[0].reserved = true;
     return true;
 }
 
@@ -85,16 +87,33 @@ static bool tryCompileAndBuild(Document& doc, const FractalDef& def,
         }
         body = res.glsl;
 
-        for (const auto& nv : res.newVars)
-            doc.ensure(nv);
+        // Слоты приходят ИЗ codegen и больше никогда не перенумеровываются.
+        // Новые параметры создаём с тем слотом, который уже зашит в GLSL.
+        for (const auto& kv : syms) {
+            Param* p = doc.find(kv.first);
+            if (!p) {
+                Param np;
+                np.name  = kv.first;
+                np.kind  = kv.second.complex ? ParamKind::Complex : ParamKind::Real;
+                np.re    = 1.0f; np.im = 0.0f;
+                np.minv  = -2.0f; np.maxv = 2.0f;
+                np.slot  = kv.second.slot;
+                doc.params.push_back(np);
+            } else {
+                p->slot = kv.second.slot;
+            }
+        }
 
-        auto it = std::remove_if(doc.params.begin(), doc.params.end(),
-            [&](const Param& p) {
-                return std::find(res.usedVars.begin(), res.usedVars.end(), p.name) == res.usedVars.end();
-            });
-        doc.params.erase(it, doc.params.end());
-
-        doc.assignSlots();
+        // удаляем неиспользуемые, кроме зарезервированных
+        doc.params.erase(
+            std::remove_if(doc.params.begin(), doc.params.end(),
+                [&](const Param& p) {
+                    if (p.reserved) return false;
+                    return std::find(res.usedVars.begin(), res.usedVars.end(), p.name)
+                           == res.usedVars.end();
+                }),
+            doc.params.end());
+        // НИКАКОГО assignSlots() здесь: перенумерация сломала бы уже скомпилированный GLSL
 
         if (res.nonHolomorphic)
             ui.warning = "warning: conj/abs/re/im are not holomorphic";

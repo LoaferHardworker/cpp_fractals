@@ -95,9 +95,9 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
             // Пределы слайдера
             float limits[2] = {p.minv, p.maxv};
             if (ImGui::DragFloat2("limits", limits, 0.1f)) {
+                if (limits[0] >= limits[1]) limits[1] = limits[0] + 1e-6f;
                 p.minv = limits[0];
                 p.maxv = limits[1];
-                // клампим текущее значение
                 p.re = std::clamp(p.re, p.minv, p.maxv);
                 if (p.kind == ParamKind::Complex)
                     p.im = std::clamp(p.im, p.minv, p.maxv);

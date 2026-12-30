@@ -40,6 +40,7 @@ int farForward(inout vec2 z) { return 0; }
 void main() {
     vec2 z = u_center + (gl_FragCoord.xy - 0.5 * u_res) * u_scale;
     float relax = u_p[0];
+    if (!(relax > 1e-6)) relax = 1.0;   // защита: relax=0 давал «сходимость» на итерации 0
     float it = 0.0;
     int   work = 0;
     bool converged = false, singular = false;

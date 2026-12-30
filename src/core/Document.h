@@ -11,6 +11,7 @@ struct Param {
     float re = 0.f, im = 0.f;
     float minv = -2.f, maxv = 2.f;
     int slot = -1;
+    bool reserved = false;
 };
 
 struct Camera {
