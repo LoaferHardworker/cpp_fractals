@@ -1,24 +1,25 @@
 #version 330 core
 #include "common/complex.glsl"
+#include "common/dual.glsl"
 
 out vec4 outColor;
 
-uniform vec2  u_res;       // размер ЦЕЛИ рендера, не окна
-uniform vec2  u_center;    // центр вида (float-часть double-камеры)
-uniform float u_scale;     // комплексных единиц на ПИКСЕЛЬ ЦЕЛИ
+uniform vec2  u_res;
+uniform vec2  u_center;
+uniform float u_scale;
+uniform float u_unitsPerPixel;
 uniform int   u_maxIter;
 uniform float u_eps;
-uniform float u_p[8];      // именованные параметры из Document
-uniform float u_unitsPerPixel;
+uniform float u_p[16];
+uniform int   u_colorMode;
 
 // {{FUNCTION_BODY}}
 
 #ifndef FAR_DEGREE
-#  define FAR_DEGREE 0     // 0 = промотка выключена (cos, exp, ... — своя динамика)
+#  define FAR_DEGREE 0
 #endif
-
-#ifndef FAR_RADIUS        // FAR_RADIUS >= 1e4 * (граница Коши корней)
-#  define FAR_RADIUS 1e6  // для многочленов a_0 + a1z + ... + a_nz^n: max|a_k/a_d|
+#ifndef FAR_RADIUS
+#  define FAR_RADIUS 1e6
 #endif
 
 #if (FAR_DEGREE > 0)
@@ -39,32 +40,45 @@ int farForward(inout vec2 z) { return 0; }
 void main() {
     vec2 z = u_center + (gl_FragCoord.xy - 0.5 * u_res) * u_scale;
     float relax = u_p[0];
-    float it = 0.0;        // настоящие итерации — может быть огромной, это честно
-    int   work = 0;        // реальная работа — по ней бюджет
+    float it = 0.0;
+    int   work = 0;
     bool converged = false, singular = false;
 
     while (work < u_maxIter) {
-        int skip = farForward(z);          // возврат из бесконечности за один шаг
+        int skip = farForward(z);
         work += 1;
         if (skip > 0) { it += float(skip); continue; }
 
         vec4 fd = f_df(z);
-        if (cnorm(fd.zw) < 1e-30) { singular = true; break; }   // f'(z) = 0 ровно
+        if (cnorm(fd.zw) < 1e-30) { singular = true; break; }
         vec2 dz = cdiv(fd.xy, fd.zw);
         vec2 nz = z - relax * dz;
         it += 1.0;
 
-        if (isnan(nz.x) || isnan(nz.y) || isinf(nz.x) || isinf(nz.y)) {
-            singular = true; break;        // вышли за пределы float — честно помечаем
-        }
-        bool stuck = (nz == z);            // шаг меньше ulp: дальше float не умеет
+        if (isnan(nz.x) || isnan(nz.y) || isinf(nz.x) || isinf(nz.y)) { singular = true; break; }
+        bool stuck = (nz == z);
         z = nz;
-        float tol = u_eps * max(1.0, cnorm(z));
+        float tol = max(u_eps * max(1.0, cnorm(z)), 0.05 * u_unitsPerPixel);
         if (stuck || cnorm(dz) <= tol) { converged = true; break; }
     }
 
-    vec3 col = vec3(0.5+0.5*cos(z.x + dot(z, z)), 0.5+0.5*sin(z.y + 0.9*dot(z, z)), 0.5+0.5*tanh(z.x*z.x + z.y*z.y));
-    if (!converged) col = vec3(2, 0.3*sin(gl_FragCoord.x), 0.3*cos(gl_FragCoord.y));
-    if (singular) col = vec3(0.0);
+    vec3 col;
+    if (singular) {
+        col = vec3(0.0);
+    } else if (!converged) {
+        col = vec3(0.10, 0.02, 0.02);
+    } else if (u_colorMode == 0) {
+        float h = fract(sin(dot(floor(z * 64.0 + 0.5), vec2(12.9898, 78.233))) * 43758.5453);
+        col = (0.5 + 0.5 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67))))
+            * (0.18 + 0.82 * pow(0.93, float(work)));
+    } else if (u_colorMode == 1) {
+        float phase = atan(z.y, z.x) / 6.2831853;
+        col = 0.5 + 0.5 * cos(6.2831853 * (phase + vec3(0.0, 0.33, 0.67) + 0.02 * float(work)));
+    } else {
+        col = vec3(
+            0.5 + 0.5 * cos(z.x + dot(z, z)),
+            0.5 + 0.5 * sin(z.y + 0.9 * dot(z, z)),
+            0.5 + 0.5 * tanh(dot(z, z)));
+    }
     outColor = vec4(col, 1.0);
 }

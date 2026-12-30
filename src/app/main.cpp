@@ -1,5 +1,6 @@
 #include "core/Document.h"
 #include "core/View.h"
+#include "core/expr/Expr.h"
 #include "render/GLContext.h"
 #include "render/Shader.h"
 #include "render/Renderer.h"
@@ -8,26 +9,19 @@
 #include "export/PngWriter.h"
 #include "app/InputController.h"
 #include "app/Quality.h"
+#include "ui/ImGuiLayer.h"
+#include "ui/Panels.h"
 
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <imgui.h>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
-struct Keys {
-    std::unordered_map<int, bool> prev;
-    bool pressed(GLFWwindow* w, int key) {
-        bool now = glfwGetKey(w, key) == GLFW_PRESS;
-        bool was = prev[key];
-        prev[key] = now;
-        return now && !was;
-    }
-};
-
-static constexpr int kTileSide = 512;   // 0.26 Mpx на draw call — заведомо ниже порога TDR
+static constexpr int kTileSide = 512;
 
 static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float effScale) {
     FractalUniforms u{};
@@ -36,11 +30,80 @@ static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float e
     u.center[0] = float(doc.camera.cx);
     u.center[1] = float(doc.camera.cy);
     u.scale = float(doc.camera.unitsPerPixel / effScale);
-    u.unitsPerPixel = float(doc.camera.unitsPerPixel);   // не зависит от качества
+    u.unitsPerPixel = float(doc.camera.unitsPerPixel);
     u.maxIter = doc.maxIter;
     u.eps = doc.eps;
-    for (size_t i = 0; i < doc.params.size() && i < 8; ++i) u.p[i] = doc.params[i].value;
+    u.colorMode = doc.colorMode;
+    for (const auto& p : doc.params) {
+        if (p.slot < 0 || p.slot >= Document::kMaxSlots) continue;
+        u.p[p.slot] = p.re;
+        if (p.kind == ParamKind::Complex && p.slot + 1 < Document::kMaxSlots)
+            u.p[p.slot + 1] = p.im;
+    }
     return u;
+}
+
+static bool applyFractal(Document& doc, const FractalDef& def, UiState& ui) {
+    doc.fractalId = def.id;
+    doc.maxIter = def.defaultMaxIter;
+    doc.camera.unitsPerPixel = def.defaultUpp;
+    doc.params.clear();
+    for (const auto& pd : def.params) {
+        Param p;
+        p.name = pd.name;
+        p.kind = pd.complex ? ParamKind::Complex : ParamKind::Real;
+        p.re = pd.defRe; p.im = pd.defIm;
+        p.minv = pd.minv; p.maxv = pd.maxv;
+        doc.params.push_back(p);
+    }
+    doc.assignSlots();
+    if (def.kind == FractalKind::NewtonExpr) {
+        doc.expression = ui.exprBuf[0] ? ui.exprBuf : "z^3 - 1";
+        std::strncpy(ui.exprBuf, doc.expression.c_str(), sizeof(ui.exprBuf) - 1);
+    }
+    return true;
+}
+
+static bool tryCompileAndBuild(Document& doc, const FractalDef& def,
+                               const std::string& shaderRoot,
+                               Shader& shader, UiState& ui) {
+    ui.compileError.clear();
+    ui.errorPos = -1;
+    ui.warning.clear();
+
+    std::string body;
+    if (def.kind == FractalKind::NewtonExpr) {
+        expr::Symbols syms;
+        for (const auto& p : doc.params)
+            syms[p.name] = expr::Symbol{p.slot, p.kind == ParamKind::Complex};
+
+        auto res = expr::compileNewton(doc.expression, syms, Document::kMaxSlots);
+        if (!res.ok) {
+            ui.compileError = res.error;
+            ui.errorPos = res.errorPos;
+            return false;
+        }
+        body = res.glsl;
+
+        for (const auto& nv : res.newVars)
+            doc.ensure(nv);
+        doc.assignSlots();
+
+        if (res.nonHolomorphic)
+            ui.warning = "warning: conj/abs/re/im are not holomorphic";
+    }
+
+    std::string vs = loadGlsl("fullscreen.vert", shaderRoot);
+    std::string fs = buildFragmentSource(def, shaderRoot, body);
+    if (vs.empty() || fs.empty()) {
+        ui.compileError = "failed to assemble shader source";
+        return false;
+    }
+    if (!shader.build(vs, fs)) {
+        ui.compileError = "shader compilation failed (see console)";
+        return false;
+    }
+    return true;
 }
 
 int main(int argc, char** argv) {
@@ -54,33 +117,20 @@ int main(int argc, char** argv) {
     scanFractals(shaderRoot);
     auto& defs = fractalRegistry();
     if (defs.empty()) {
-        std::fprintf(stderr, "нет файлов shaders/bodies/*.glsl\n");
+        std::fprintf(stderr, "нет фракталов в реестре\n");
         ctx.shutdown(); return 1;
     }
 
-    size_t cur = 0;
     Document doc;
-    const FractalDef* def = &defs[cur];
+    UiState ui;
+    size_t curIdx = 0;
+    const FractalDef* def = &defs[curIdx];
+    applyFractal(doc, *def, ui);
 
     Renderer renderer; renderer.init();
     Shader shader;
-
-    auto applyFractal = [&] {
-        doc.fractalId = def->id;
-        doc.params.clear();
-        for (const auto& pd : def->params)
-            doc.params.push_back({pd.name, pd.def, pd.minv, pd.maxv});
-    };
-    auto rebuild = [&] {
-        std::string vs = loadGlsl("fullscreen.vert", shaderRoot);
-        std::string fs = buildFragmentSource(*def, shaderRoot);
-        if (vs.empty() || fs.empty()) return false;
-        return shader.build(vs, fs);
-    };
-
-    applyFractal();
-    if (!rebuild()) {
-        std::fprintf(stderr, "стартовый шейдер не собрался\n");
+    if (!tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
+        std::fprintf(stderr, "стартовый шейдер не собрался: %s\n", ui.compileError.c_str());
         ctx.shutdown(); return 1;
     }
 
@@ -88,127 +138,154 @@ int main(int argc, char** argv) {
     if (!gpuTimer.init())
         std::printf("GPU timer недоступен, авто-качество отключено\n");
 
-    std::printf("формула: %s\n", def->id.c_str());
-    std::printf("ЛКМ — панорама | колесо — зум к курсору | стрелки, +/- — то же\n"
-                "Tab — формула | R — перезагрузить | F — PNG | 1/2/3 — качество | 0 — сброс\n");
+    ImGuiLayer imgui;
+    imgui.init(ctx.window());
 
-    InputController input; input.attach(ctx.window());
+    InputController input;
     Quality quality;
-    Keys keys;
 
     bool dirty = true;
     int shot = 0;
-    float lastEff = -1.0f;
-    double prevT = glfwGetTime(), titleT = 0.0, fps = 60.0;
+    float lastEff = -1.f;
+    double prevT = glfwGetTime(), titleT = 0, fps = 60;
     const double baseUpp = Camera{}.unitsPerPixel;
+
+    std::printf("формула: %s\n", def->id.c_str());
 
     while (!ctx.shouldClose()) {
         ctx.poll();
-        GLFWwindow* w = ctx.window();
         double now = glfwGetTime();
-        double dt = std::min(0.1, now - prevT); prevT = now;
+        double dt = std::min(0.1, now - prevT);
+        prevT = now;
 
         int fbW = ctx.width(), fbH = ctx.height();
-        if (fbW == 0 || fbH == 0) { ctx.present(); continue; }
+        if (!fbW || !fbH) { ctx.present(); continue; }
 
-        bool changed = input.update(doc, fbW, fbH, dt);
+        // --- UI ---
+        imgui.beginFrame();
+        UiActions act;
+        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp);
 
-        // --- клавиатурная панорама (взгляд едет, картинка — наоборот) ---
-        const double panSpeed = 700.0;
-        double dx = 0.0, dy = 0.0;
-        if (glfwGetKey(w, GLFW_KEY_LEFT)  == GLFW_PRESS) dx += panSpeed * dt;
-        if (glfwGetKey(w, GLFW_KEY_RIGHT) == GLFW_PRESS) dx -= panSpeed * dt;
-        if (glfwGetKey(w, GLFW_KEY_DOWN)  == GLFW_PRESS) dy += panSpeed * dt;
-        if (glfwGetKey(w, GLFW_KEY_UP)    == GLFW_PRESS) dy -= panSpeed * dt;
-        if (dx != 0.0 || dy != 0.0) {
-            panByPixels(doc.camera, dx, dy);
-            clampCamera(doc.camera);
-            changed = true;
+        // --- канвас ---
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::Begin("Canvas", nullptr,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+            ImGuiWindowFlags_NoCollapse);
+        ImVec2 org = ImGui::GetCursorScreenPos();
+        ImVec2 av  = ImGui::GetContentRegionAvail();
+        ImVec2 fs  = ImGui::GetIO().DisplayFramebufferScale;
+        CanvasRect cv;
+        cv.w = std::max(1.0f, av.x * fs.x);
+        cv.h = std::max(1.0f, av.y * fs.y);
+        cv.x = org.x * fs.x;
+        cv.y = fbH - (org.y + av.y) * fs.y;
+        ImGui::Image((ImTextureID)(intptr_t)renderer.texture(), av, ImVec2(0, 1), ImVec2(1, 0));
+        bool hovered = ImGui::IsItemHovered();
+        ImGui::End();
+        ImGui::PopStyleVar();
+
+        // --- ввод ---
+        ImGuiIO& io = ImGui::GetIO();
+        InputFrame in;
+        in.mouseX = io.MousePos.x * fs.x;
+        in.mouseY = fbH - io.MousePos.y * fs.y;
+        in.mouseDown = io.MouseDown[0];
+        in.hovered = hovered;
+        in.wheel = io.MouseWheel;
+        bool changed = input.update(doc, cv, in, dt);
+
+        if (!io.WantTextInput) {
+            double dx = 0, dy = 0, sp = 700.0 * dt;
+            if (ImGui::IsKeyDown(ImGuiKey_LeftArrow))  dx += sp;
+            if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) dx -= sp;
+            if (ImGui::IsKeyDown(ImGuiKey_DownArrow))  dy += sp;
+            if (ImGui::IsKeyDown(ImGuiKey_UpArrow))    dy -= sp;
+            if (dx || dy) { panByPixels(doc.camera, dx, dy); changed = true; }
+            ScreenPt mid{cv.w * 0.5, cv.h * 0.5};
+            if (ImGui::IsKeyDown(ImGuiKey_Equal)) input.addScrollAt(dt * 8.0, mid);
+            if (ImGui::IsKeyDown(ImGuiKey_Minus)) input.addScrollAt(-dt * 8.0, mid);
         }
 
-        // --- клавиатурный зум: якорь — ЦЕНТР окна, не курсор ---
-        const ScreenPt center{ fbW * 0.5, fbH * 0.5 };
-        if (glfwGetKey(w, GLFW_KEY_EQUAL) == GLFW_PRESS ||
-            glfwGetKey(w, GLFW_KEY_KP_ADD) == GLFW_PRESS)
-            input.addScrollAt(dt * 8.0, center);      // changed НЕ ставим — сообщит update()
-        if (glfwGetKey(w, GLFW_KEY_MINUS) == GLFW_PRESS ||
-            glfwGetKey(w, GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS)
-            input.addScrollAt(-dt * 8.0, center);
-
-        if (keys.pressed(w, GLFW_KEY_ESCAPE)) break;
-        if (keys.pressed(w, GLFW_KEY_R)) { if (rebuild()) dirty = true; }
-        if (keys.pressed(w, GLFW_KEY_1)) { quality.baseScale = 0.5f; quality.resetAuto(); }
-        if (keys.pressed(w, GLFW_KEY_2)) { quality.baseScale = 1.0f; quality.resetAuto(); }
-        if (keys.pressed(w, GLFW_KEY_3)) { quality.baseScale = 2.0f; quality.resetAuto(); }
-        if (keys.pressed(w, GLFW_KEY_LEFT_BRACKET))  { doc.bump("a", -0.05f); changed = true; }
-        if (keys.pressed(w, GLFW_KEY_RIGHT_BRACKET)) { doc.bump("a", +0.05f); changed = true; }
-        if (keys.pressed(w, GLFW_KEY_0)) {
-            doc.camera = Camera{};
-            input.resetZoom();
-            for (size_t i = 0; i < doc.params.size(); ++i)
-                doc.params[i].value = def->params[i].def;
-            changed = true;
-        }
-
-        // --- экспорт: всегда полное качество, тайлами ---
-        if (keys.pressed(w, GLFW_KEY_F)) {
-            int tw = std::max(1, int(fbW * quality.baseScale));
-            int th = std::max(1, int(fbH * quality.baseScale));
-            renderer.ensureTarget(tw, th);
-            renderer.draw(shader, makeUniforms(doc, tw, th, quality.baseScale), kTileSide, true);
-            std::vector<uint8_t> px;
-            renderer.readPixels(px);
-            char name[96];
-            std::snprintf(name, sizeof(name), "%s_%03d.png", def->id.c_str(), ++shot);
-            savePngRGBA(name, tw, th, px.data());
-            gpuTimer.invalidate();
-            dirty = true;
-        }
-
-        if (keys.pressed(w, GLFW_KEY_TAB)) {
-            size_t next = (cur + 1) % defs.size();
-            const FractalDef* prevDef = def;
-            def = &defs[next];
-            applyFractal();
-            if (rebuild()) {
-                cur = next; dirty = true;
-                std::printf("формула: %s\n", def->id.c_str());
+        // --- действия из UI ---
+        if (act.switchTo >= 0 && size_t(act.switchTo) < defs.size()) {
+            curIdx = size_t(act.switchTo);
+            def = &defs[curIdx];
+            applyFractal(doc, *def, ui);
+            if (tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
+                dirty = true;
+                quality.resetAuto();
+                gpuTimer.invalidate();
+                std::printf("фрактал: %s\n", def->id.c_str());
             } else {
-                def = prevDef; applyFractal();
+                curIdx = 0; def = &defs[0];
+                applyFractal(doc, *def, ui);
             }
-            quality.resetAuto();
-            gpuTimer.invalidate();
+        }
+
+        if (ui.exprEdited && now - ui.lastEdit > 0.25) {
+            ui.exprEdited = false;
+            doc.expression = ui.exprBuf;
+            act.rebuild = true;
+        }
+
+        if (act.rebuild) {
+            if (tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
+                dirty = true;
+                gpuTimer.invalidate();
+            }
+        }
+
+        if (act.resetView) {
+            doc.camera = Camera{};
+            doc.camera.unitsPerPixel = def->defaultUpp;
+            input.resetZoom();
+            changed = true;
+        }
+
+        if (act.exportNow) {
+            int ss = 1 << ui.ssIndex;
+            long long ew = (long long)ui.exportW * ss;
+            long long eh = (long long)ui.exportH * ss;
+            if (ew * eh > 64'000'000LL) {
+                ui.warning = "слишком большой кадр (>64 Mpx)";
+            } else {
+                renderer.ensureTarget(int(ew), int(eh));
+                float es = float(double(ew) / cv.w);
+                renderer.draw(shader, makeUniforms(doc, int(ew), int(eh), es),
+                              kTileSide, /*syncTiles=*/true);
+                std::vector<uint8_t> px;
+                renderer.readPixels(px);
+                savePngSupersampled(ui.exportPath, ui.exportW, ui.exportH, ss, px.data());
+                gpuTimer.invalidate();
+                dirty = true;
+            }
         }
 
         if (changed) { quality.touch(now); dirty = true; }
 
-        float eff = quality.effectiveScale(now, fbW, fbH);
-        if (eff != lastEff) {
-            lastEff = eff;
-            dirty = true;
-            gpuTimer.invalidate();      // сэмплы от другого разрешения не годятся
-        }
+        float eff = quality.effectiveScale(now, int(cv.w), int(cv.h));
+        if (eff != lastEff) { lastEff = eff; dirty = true; gpuTimer.invalidate(); }
 
-        int tw = std::max(1, int(fbW * eff));
-        int th = std::max(1, int(fbH * eff));
+        int tw = std::max(1, int(cv.w * eff));
+        int th = std::max(1, int(cv.h * eff));
         if (tw != renderer.targetW() || th != renderer.targetH()) {
-            dirty = true;
-            gpuTimer.invalidate();
+            dirty = true; gpuTimer.invalidate();
         }
 
         if (dirty) {
             renderer.ensureTarget(tw, th);
-            gpuTimer.begin();                   // внутри сам no-op, если таймер выключен
-            renderer.draw(shader, makeUniforms(doc, tw, th, eff), kTileSide);
+            gpuTimer.begin();
+            renderer.draw(shader, makeUniforms(doc, tw, th, eff),
+                          kTileSide, eff >= quality.baseScale);
             gpuTimer.end();
             dirty = false;
         }
-        renderer.present(fbW, fbH);
-        ctx.present();
 
-        // адаптируемся только если реально работаем в пониженном качестве
         if (quality.isInteracting(now) && eff < quality.baseScale)
             quality.adaptToGpuTime(gpuTimer.takeMs());
+
+        imgui.endFrame();
+        ctx.present();
 
         fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;
         if (now - titleT > 0.2) {
@@ -220,10 +297,11 @@ int main(int argc, char** argv) {
                 baseUpp / doc.camera.unitsPerPixel, eff, quality.interactiveScale,
                 fps, gpuTimer.lastMs(),
                 atPrecisionLimit(doc.camera) ? " | [PRECISION LIMIT]" : "");
-            glfwSetWindowTitle(w, buf);
+            glfwSetWindowTitle(ctx.window(), buf);
         }
     }
 
+    imgui.shutdown();
     gpuTimer.shutdown();
     renderer.shutdown();
     ctx.shutdown();
