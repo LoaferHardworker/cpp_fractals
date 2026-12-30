@@ -145,7 +145,9 @@ int main(int argc, char** argv) {
         if (keys.pressed(w, GLFW_KEY_RIGHT_BRACKET)) { doc.bump("a", +0.05f); changed = true; }
         if (keys.pressed(w, GLFW_KEY_0)) {
             doc.camera = Camera{};
-            for (size_t i = 0; i < doc.params.size(); ++i) doc.params[i].value = def->params[i].def;
+            input.resetZoom();
+            for (size_t i = 0; i < doc.params.size(); ++i)
+                doc.params[i].value = def->params[i].def;
             changed = true;
         }
 

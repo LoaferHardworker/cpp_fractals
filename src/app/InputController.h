@@ -9,6 +9,7 @@ public:
     bool update(Document& doc, int fbW, int fbH, double dt);
     ScreenPt mouseWorld() const { return mouseWorld_; }
     bool dragging() const { return dragging_; }
+    void resetZoom() { targetUpp_ = 0.0; hasAnchor_ = false; pendingScroll_ = 0.0; hasOverride_ = false; }
 
     void addScroll(double d) { pendingScroll_ += d; hasOverride_ = false; }
     // якорь задаётся явно — для клавиатурного зума в центр окна

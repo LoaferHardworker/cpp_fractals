@@ -20,7 +20,6 @@ public:
     bool init();
     void shutdown();
     void ensureTarget(int w, int h);
-    void draw(const Shader& sh, const FractalUniforms& u);
     void present(int fbW, int fbH);
     bool readPixels(std::vector<uint8_t>& rgbaBottomUp);
     GLuint texture() const { return tex_; }

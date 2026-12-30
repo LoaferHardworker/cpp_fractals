@@ -32,7 +32,8 @@ void Renderer::draw(const Shader& sh, const FractalUniforms& u, int tileSide) {
                            std::min(tileSide, tw_ - x),
                            std::min(tileSide, th_ - y));
                 glDrawArrays(GL_TRIANGLES, 0, 3);
-                glFinish();          // каждый тайл завершается заведомо быстрее 2 с
+                // glFinish();          // каждый тайл завершается заведомо быстрее 2 с
+                glFlush();
             }
         }
         glViewport(0, 0, tw_, th_);  // вернуть для последующих проходов (ImGui на этапе 3)
@@ -70,25 +71,6 @@ void Renderer::ensureTarget(int w, int h) {
     GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (st != GL_FRAMEBUFFER_COMPLETE)
         std::fprintf(stderr, "FBO incomplete: 0x%X\n", st);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-}
-
-void Renderer::draw(const Shader& sh, const FractalUniforms& u) {
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    glViewport(0, 0, tw_, th_);
-    glBindVertexArray(vao_);
-    sh.use();
-    sh.set2f("u_res", u.res[0], u.res[1]);
-    sh.set2f("u_center", u.center[0], u.center[1]);
-    sh.set1f("u_scale", u.scale);
-    sh.set1i("u_maxIter", u.maxIter);
-    sh.set1f("u_eps", u.eps);
-    for (int i = 0; i < 8; ++i) {
-        char name[16];
-        std::snprintf(name, sizeof(name), "u_p[%d]", i);
-        sh.set1f(name, u.p[i]);             // поэлементно: массив может быть урезан драйвером
-    }
-    glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 

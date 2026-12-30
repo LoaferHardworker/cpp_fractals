@@ -1,7 +1,7 @@
 // f(z) = z^5 - 1,  f'(z) = 5 z^4
 
 #define FAR_DEGREE 5
-#define FAR_RADIUS 1e6
+#define FAR_RADIUS 1e2
 
 vec4 f_df(vec2 z) {
     vec2 z2 = csqr(z);

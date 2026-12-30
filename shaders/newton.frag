@@ -48,7 +48,7 @@ void main() {
         if (skip > 0) { it += float(skip); continue; }
 
         vec4 fd = f_df(z);
-        if (cnorm(fd.zw) == 0.0) { singular = true; break; }   // f'(z) = 0 ровно
+        if (cnorm(fd.zw) < 1e-30) { singular = true; break; }   // f'(z) = 0 ровно
         vec2 dz = cdiv(fd.xy, fd.zw);
         vec2 nz = z - relax * dz;
         it += 1.0;
@@ -63,7 +63,7 @@ void main() {
     }
 
     vec3 col = vec3(0.5+0.5*cos(z.x + dot(z, z)), 0.5+0.5*sin(z.y + 0.9*dot(z, z)), 0.5+0.5*tanh(z.x*z.x + z.y*z.y));
-    if (!converged) col = vec3(2, 0.3*sin(u_center.x/u_scale), 0.3*cos(u_center.y/u_scale)); // пусть мерцает при зуме
+    if (!converged) col = vec3(2, 0.3*sin(gl_FragCoord.x), 0.3*cos(gl_FragCoord.y));
     if (singular) col = vec3(0.0);
     outColor = vec4(col, 1.0);
 }
