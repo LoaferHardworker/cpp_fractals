@@ -13,8 +13,7 @@ void Renderer::draw(const Shader& sh, const FractalUniforms& u, int tileSide, bo
     sh.set1f("u_unitsPerPixel", u.unitsPerPixel);
     sh.set1i("u_maxIter", u.maxIter);
     sh.set1f("u_eps", u.eps);
-    sh.set1i("u_colorMode", u.colorMode);
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 8; ++i) {
         char name[16];
         std::snprintf(name, sizeof(name), "u_p[%d]", i);
         sh.set1f(name, u.p[i]);
