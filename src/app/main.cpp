@@ -153,14 +153,14 @@ int main(int argc, char** argv) {
 
         if (glfwGetKey(w, GLFW_KEY_EQUAL) == GLFW_PRESS
             or glfwGetKey(w, GLFW_KEY_KP_ADD) == GLFW_PRESS) {
-            // zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(0.5, dt));
-            input.addScroll(dt * 8.0);
+            zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(0.5, dt));
+            // input.addScroll(dt * 8.0);
             changed = true;
         }
         if (glfwGetKey(w, GLFW_KEY_MINUS) == GLFW_PRESS
             or glfwGetKey(w, GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS) {
-            // zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(2.0, dt));
-            input.addScroll(-dt * 8.0);
+            zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(2.0, dt));
+            // input.addScroll(-dt * 8.0);
             changed = true;
         }
 

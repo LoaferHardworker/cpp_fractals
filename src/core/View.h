@@ -38,9 +38,9 @@ inline void panByPixels(Camera& c, double dxPix, double dyPix) {
 inline void zoomAt(Camera& c, int fbW, int fbH, double sx, double sy, double factor) {
     ScreenPt w = screenToWorld(c, fbW, fbH, sx, sy);
     double upp = std::clamp(c.unitsPerPixel * factor, minUnitsPerPixel(c), 4.0);
-
-    c.unitsPerPixel = std::max(c.unitsPerPixel, minUnitsPerPixel(c));
-    // c.unitsPerPixel = upp;
+    c.unitsPerPixel = upp;
     c.cx = w.x - (sx - 0.5 * fbW) * upp;
     c.cy = w.y - (sy - 0.5 * fbH) * upp;
+
+    c.unitsPerPixel = std::max(c.unitsPerPixel, minUnitsPerPixel(c));
 }
