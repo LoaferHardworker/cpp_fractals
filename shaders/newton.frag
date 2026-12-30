@@ -13,21 +13,23 @@ uniform float u_p[8];      // именованные параметры из Doc
 // {{FUNCTION_BODY}}
 
 #ifndef FAR_DEGREE
-#  define FAR_DEGREE 0.0     // 0 = промотка выключена (cos, exp, ... — своя динамика)
+#  define FAR_DEGREE 0     // 0 = промотка выключена (cos, exp, ... — своя динамика)
 #endif
 
+#if (FAR_DEGREE > 0)
 int farForward(inout vec2 z) {
-    if (FAR_DEGREE <= 0.0) return 0;
-    const float R = 1e6;
+    const float R = float(FAR_RADIUS);
     float r = cnorm(z);
     if (r < R) return 0;
-    float c = 1.0 - u_p[0] / FAR_DEGREE;              // асимптотическое сжатие с учётом релаксации
+    float c = 1.0 - u_p[0] / float(FAR_DEGREE);
     if (c <= 0.0 || c >= 1.0) return 0;
     float k = ceil(log(r / R) / (-log(c)));
-    if (k < 1.0) return 0;
     z *= pow(c, k);
-    return int(min(k, 1e9));                   // min — чтобы не переполнить int
+    return int(k);
 }
+#else
+int farForward(inout vec2 z) { return 0; }
+#endif
 
 void main() {
     vec2 z = u_center + (gl_FragCoord.xy - 0.5 * u_res) * u_scale;
@@ -57,7 +59,7 @@ void main() {
     }
 
     vec3 col = vec3(0.5+0.5*cos(z.x + dot(z, z)), 0.5+0.5*sin(z.y + 0.9*dot(z, z)), 0.5+0.5*tanh(z.x*z.x + z.y*z.y));
-    if (!converged) col = vec3(2.0, sin(u_center.x/u_scale), cos(u_center.y/u_scale));
+    if (!converged) col = vec3(2, 0.3*sin(u_center.x/u_scale), 0.3*cos(u_center.y/u_scale)); // пусть мерцает при зуме
     if (singular) col = vec3(0.0);
     outColor = vec4(col, 1.0);
 }
