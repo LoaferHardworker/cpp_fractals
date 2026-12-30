@@ -1,6 +1,44 @@
 // Renderer.cpp
 #include "render/Renderer.h"
 #include <cstdio>
+#include <algorithm> 
+
+void Renderer::draw(const Shader& sh, const FractalUniforms& u, int tileSide) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+    glBindVertexArray(vao_);
+    sh.use();
+    sh.set2f("u_res", u.res[0], u.res[1]);       // ПОЛНЫЙ размер цели, не тайла
+    sh.set2f("u_center", u.center[0], u.center[1]);
+    sh.set1f("u_scale", u.scale);
+    sh.set1f("u_unitsPerPixel", u.unitsPerPixel);
+    sh.set1i("u_maxIter", u.maxIter);
+    sh.set1f("u_eps", u.eps);
+    for (int i = 0; i < 8; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "u_p[%d]", i);
+        sh.set1f(name, u.p[i]);
+    }
+
+    const long long total = (long long)tw_ * th_;
+    const bool tiled = tileSide > 0 && total > (long long)tileSide * tileSide;
+
+    if (!tiled) {
+        glViewport(0, 0, tw_, th_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    } else {
+        for (int y = 0; y < th_; y += tileSide) {
+            for (int x = 0; x < tw_; x += tileSide) {
+                glViewport(x, y,
+                           std::min(tileSide, tw_ - x),
+                           std::min(tileSide, th_ - y));
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glFinish();          // каждый тайл завершается заведомо быстрее 2 с
+            }
+        }
+        glViewport(0, 0, tw_, th_);  // вернуть для последующих проходов (ImGui на этапе 3)
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
 
 bool Renderer::init() {
     glGenVertexArrays(1, &vao_);            // в core-профиле VAO обязателен, даже пустой

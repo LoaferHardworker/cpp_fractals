@@ -6,16 +6,13 @@
 InputController* InputController::s_self = nullptr;
 
 void InputController::attach(GLFWwindow* w) {
-    win_ = w;
-    s_self = this;
+    win_ = w; s_self = this;
     glfwGetCursorPos(w, &rawX_, &rawY_);
     lastRawX_ = rawX_; lastRawY_ = rawY_;
     glfwSetCursorPosCallback(w, &InputController::cursorCb);
     glfwSetMouseButtonCallback(w, &InputController::buttonCb);
     glfwSetScrollCallback(w, &InputController::scrollCb);
 }
-
-// ---------- колбэки ----------
 
 void InputController::cursorCb(GLFWwindow*, double x, double y) {
     if (s_self) { s_self->rawX_ = x; s_self->rawY_ = y; }
@@ -34,23 +31,19 @@ void InputController::buttonCb(GLFWwindow* w, int button, int action, int) {
 }
 
 void InputController::scrollCb(GLFWwindow*, double, double dy) {
-    if (s_self) s_self->pendingScroll_ += dy;
+    if (!s_self) return;
+    s_self->pendingScroll_ += dy;
+    s_self->hasOverride_ = false;      // мышь перебивает клавиатурный якорь
 }
 
-// ---------- обновление ----------
-
 bool InputController::update(Document& doc, int fbW, int fbH, double dt) {
-    // DPI: окно ≠ фреймбуфер
     int winW = 1, winH = 1;
     glfwGetWindowSize(win_, &winW, &winH);
     double kx = winW > 0 ? double(fbW) / winW : 1.0;
     double ky = winH > 0 ? double(fbH) / winH : 1.0;
 
-    // экранные координаты курсора в пикселях ФРЕЙМБУФЕРА, Y вверх
-    double sx = rawX_ * kx;
-    double sy = fbH - rawY_ * ky;
-    double lx = lastRawX_ * kx;
-    double ly = fbH - lastRawY_ * ky;
+    double sx = rawX_ * kx,     sy = fbH - rawY_ * ky;
+    double lx = lastRawX_ * kx, ly = fbH - lastRawY_ * ky;
 
     bool changed = false;
 
@@ -60,53 +53,41 @@ bool InputController::update(Document& doc, int fbW, int fbH, double dt) {
         if (dx != 0.0 || dy != 0.0) {
             panByPixels(doc.camera, dx, dy);
             changed = true;
-            // во время панорамы якорь зума теряет смысл:
-            // курсор уехал, старая экранная точка больше не под курсором
-            hasAnchor_ = false;
-            targetUpp_ = 0.0;
+            hasAnchor_ = false; targetUpp_ = 0.0;   // курсор уехал — якорь недействителен
         }
     }
 
-    // --- накопленный скролл → новый target ---
+    // --- скролл -> цель ---
     if (pendingScroll_ != 0.0) {
-        // якорь ставим/обновляем по ТЕКУЩЕМУ положению курсора
-        anchorWorld_  = screenToWorld(doc.camera, fbW, fbH, sx, sy);
-        anchorScreen_ = { sx, sy };
+        ScreenPt a = hasOverride_ ? anchorOverride_ : ScreenPt{ sx, sy };
+        anchorScreen_ = a;
+        anchorWorld_  = screenToWorld(doc.camera, fbW, fbH, a.x, a.y);
         hasAnchor_ = true;
-
         double base = (targetUpp_ > 0.0) ? targetUpp_ : doc.camera.unitsPerPixel;
-        double factor = std::pow(kMinFactor, pendingScroll_);
-        double newTarget = std::clamp(
-            base * factor,
-            minUnitsPerPixel(doc.camera),
-            4.0);
-        targetUpp_ = newTarget;
+        targetUpp_ = std::clamp(base * std::pow(kMinFactor, pendingScroll_),
+                                minUnitsPerPixel(doc.camera), 4.0);
         pendingScroll_ = 0.0;
+        hasOverride_ = false;
     }
 
     // --- экспоненциальная подтяжка ---
     if (hasAnchor_ && targetUpp_ > 0.0) {
         double alpha = 1.0 - std::exp(-kZoomSpeed * dt);
-        double newUpp = doc.camera.unitsPerPixel
-                      + (targetUpp_ - doc.camera.unitsPerPixel) * alpha;
-
-        // «доехали» — фиксируем точно и выключаем анимацию
+        double cur = doc.camera.unitsPerPixel;
+        double newUpp = cur + (targetUpp_ - cur) * alpha;
         if (std::abs(newUpp / targetUpp_ - 1.0) < kSnapEps) {
-            newUpp = targetUpp_;
-            targetUpp_ = 0.0;
-            hasAnchor_ = false;
+            newUpp = targetUpp_; targetUpp_ = 0.0; hasAnchor_ = false;
         }
-
-        doc.camera.unitsPerPixel = newUpp;
-        // пересчёт центра через якорь — единственное место, где
-        // гарантируется, что точка под курсором не уезжает
-        doc.camera.cx = anchorWorld_.x - (anchorScreen_.x - 0.5 * fbW) * newUpp;
-        doc.camera.cy = anchorWorld_.y - (anchorScreen_.y - 0.5 * fbH) * newUpp;
-        changed = true;
+        if (newUpp != cur) {                       // <-- P1-7: не signalling «изменилось» вхолостую
+            doc.camera.unitsPerPixel = newUpp;
+            doc.camera.cx = anchorWorld_.x - (anchorScreen_.x - 0.5 * fbW) * newUpp;
+            doc.camera.cy = anchorWorld_.y - (anchorScreen_.y - 0.5 * fbH) * newUpp;
+            changed = true;
+        }
     }
 
-    lastRawX_ = rawX_;
-    lastRawY_ = rawY_;
+    lastRawX_ = rawX_; lastRawY_ = rawY_;
+    clampCamera(doc.camera);                       // единственная точка clamp
     mouseWorld_ = screenToWorld(doc.camera, fbW, fbH, sx, sy);
     return changed;
 }
