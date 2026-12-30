@@ -16,6 +16,10 @@ uniform float u_p[8];      // именованные параметры из Doc
 #  define FAR_DEGREE 0     // 0 = промотка выключена (cos, exp, ... — своя динамика)
 #endif
 
+#ifndef FAR_RADIUS        // FAR_RADIUS >= 1e4 * (граница Коши корней)
+#  define FAR_RADIUS 1e6  // для многочленов a_0 + a1z + ... + a_nz^n: max|a_k/a_d|
+#endif
+
 #if (FAR_DEGREE > 0)
 int farForward(inout vec2 z) {
     const float R = float(FAR_RADIUS);
