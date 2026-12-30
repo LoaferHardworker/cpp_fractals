@@ -24,6 +24,7 @@ target_include_directories(glad PUBLIC third_party/glad/include)
 
 add_executable(cpp_fractals
   src/app/main.cpp
+  src/app/InputController.cpp
   src/render/GLContext.cpp
   src/render/Shader.cpp
   src/render/Renderer.cpp

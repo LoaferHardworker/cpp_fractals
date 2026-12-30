@@ -1,4 +1,3 @@
-// FractalRegistry.h
 #pragma once
 #include <string>
 #include <vector>
@@ -6,12 +5,13 @@
 struct ParamDef { const char* name; float def, minv, maxv; };
 
 struct FractalDef {
-    const char* id;
-    const char* title;
-    const char* fragTemplate;          // файл в shaders/
-    const char* body;                  // GLSL, встаёт на место {{FUNCTION_BODY}}
+    std::string id;                       // имя файла без расширения
+    std::string title;
+    std::string fragTemplate = "newton.frag";
+    std::string bodyFile;                 // "bodies/cos.glsl"
     std::vector<ParamDef> params;
 };
 
-const FractalDef* findFractal(const std::string& id);
+void scanFractals(const std::string& shaderRoot);
+std::vector<FractalDef>& fractalRegistry();
 std::string buildFragmentSource(const FractalDef& def, const std::string& shaderRoot);
