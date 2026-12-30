@@ -4,6 +4,7 @@
 #include "render/Shader.h"
 #include "render/Renderer.h"
 #include "render/FractalRegistry.h"
+#include "render/GpuTimer.h"
 #include "export/PngWriter.h"
 #include "app/InputController.h"
 #include "app/Quality.h"
@@ -92,7 +93,12 @@ int main(int argc, char** argv) {
         return 1; 
     }
 
-
+    GpuTimer gpuTimer;
+    // gpuTimer.init();
+    if (!gpuTimer.init()) {
+        std::printf("GPU timer недоступен, авто-качество отключено\n");
+        // adaptToGpuTime будет всегда получать -1 и ничего не делать
+    }
 
     std::printf("формула: %s\n", def->id.c_str());
 
@@ -128,7 +134,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        bool changed = input.update(doc, fbW, fbH);
+        bool changed = input.update(doc, fbW, fbH, dt);
 
         const double panSpeed = 700.0;
         double dx = 0.0, dy = 0.0;
@@ -147,20 +153,23 @@ int main(int argc, char** argv) {
 
         if (glfwGetKey(w, GLFW_KEY_EQUAL) == GLFW_PRESS
             or glfwGetKey(w, GLFW_KEY_KP_ADD) == GLFW_PRESS) {
-            zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(0.5, dt));
+            // zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(0.5, dt));
+            input.addScroll(dt * 8.0);
             changed = true;
         }
         if (glfwGetKey(w, GLFW_KEY_MINUS) == GLFW_PRESS
             or glfwGetKey(w, GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS) {
-            zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(2.0, dt));
+            // zoomAt(doc.camera, fbW, fbH, cx, cy, std::pow(2.0, dt));
+            input.addScroll(-dt * 8.0);
             changed = true;
         }
 
         if (keys.pressed(w, GLFW_KEY_ESCAPE)) break;
         if (keys.pressed(w, GLFW_KEY_R)) { if (rebuild()) {dirty = true; } }
-        if (keys.pressed(w, GLFW_KEY_1)) { quality.baseScale = 0.5f; dirty = true; }
-        if (keys.pressed(w, GLFW_KEY_2)) { quality.baseScale = 1.0f; dirty = true; }
-        if (keys.pressed(w, GLFW_KEY_3)) { quality.baseScale = 2.0f; dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_1)) { quality.baseScale = 0.5f; quality.resetAuto(); dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_2)) { quality.baseScale = 1.0f; quality.resetAuto(); dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_3)) { quality.baseScale = 2.0f; quality.resetAuto(); dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_4)) { quality.baseScale = 4.0f; quality.resetAuto(); dirty = true; }
         if (keys.pressed(w, GLFW_KEY_LEFT_BRACKET))  { doc.bump("a", -0.05f); dirty = true; }
         if (keys.pressed(w, GLFW_KEY_RIGHT_BRACKET)) { doc.bump("a", +0.05f); dirty = true; }
         if (keys.pressed(w, GLFW_KEY_0)) {
@@ -181,13 +190,20 @@ int main(int argc, char** argv) {
             dirty = true;                       // вернуть экранное качество
         }
         if (keys.pressed(w, GLFW_KEY_TAB)) {
-            cur = (cur + 1) % defs.size();           // следующая формула по кругу
-            def = &defs[cur];
+            size_t next = (cur + 1) % defs.size();
+            const FractalDef* prevDef = def;
+            def = &defs[next];
             applyFractal();
             if (rebuild()) {
+                cur = next;
                 dirty = true;
                 std::printf("формула: %s\n", def->id.c_str());
             }
+            else { // возвращаем модель к рабочему шейдеру
+                def = prevDef;
+                applyFractal();
+            }
+            quality.resetAuto();
         }
 
 
@@ -205,13 +221,24 @@ int main(int argc, char** argv) {
         int th = std::max(1, int(fbH * eff));
         if (tw != renderer.targetW() || th != renderer.targetH()) dirty = true;
 
-        if (dirty) {                       // статичная картинка не грузит GPU вообще
+        if (dirty) {
             renderer.ensureTarget(tw, th);
+            gpuTimer.begin();
             renderer.draw(shader, makeUniforms(doc, tw, th, eff));
+            gpuTimer.end();
             dirty = false;
         }
         renderer.present(fbW, fbH);
         ctx.present();
+
+        // Авто-качество только во время взаимодействия
+        if (quality.isInteracting(now)) {
+            float ms = gpuTimer.getMs();
+            quality.adaptToGpuTime(ms);
+            // если scale изменился — следующий кадр перерисуется
+            // (не ставим dirty здесь: изменение применится естественно
+            //  через проверку eff != lastEff в начале следующего цикла)
+        }
 
         fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;
         if (now - titleT > 0.2) {
@@ -225,7 +252,7 @@ int main(int argc, char** argv) {
             glfwSetWindowTitle(w, buf);
         }
     }
-
+    gpuTimer.shutdown();
     renderer.shutdown();
     ctx.shutdown();
     return 0;

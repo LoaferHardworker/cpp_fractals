@@ -18,7 +18,7 @@ struct Document {
     std::vector<Param> params;
     // int   maxIter     = 96;
     int   maxIter     = 400;
-    float eps         = 1e-7f;
+    float eps         = 5e-7f;
     double time       = 0.0;    // задел под анимацию (этап 3.3)
 
     float* param(const char* name) {

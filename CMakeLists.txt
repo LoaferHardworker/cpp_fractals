@@ -28,6 +28,7 @@ add_executable(cpp_fractals
   src/render/GLContext.cpp
   src/render/Shader.cpp
   src/render/Renderer.cpp
+  src/render/GpuTimer.cpp
   src/render/FractalRegistry.cpp
   src/export/PngWriter.cpp
 )
