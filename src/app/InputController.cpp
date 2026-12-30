@@ -70,20 +70,20 @@ bool InputController::update(Document& doc, int fbW, int fbH, double dt) {
         hasOverride_ = false;
     }
 
-    // --- экспоненциальная подтяжка ---
     if (hasAnchor_ && targetUpp_ > 0.0) {
+        targetUpp_ = std::clamp(targetUpp_, minUnitsPerPixel(doc.camera), 4.0);  // цель могла устареть
         double alpha = 1.0 - std::exp(-kZoomSpeed * dt);
-        double cur = doc.camera.unitsPerPixel;
+        double cur   = doc.camera.unitsPerPixel;
         double newUpp = cur + (targetUpp_ - cur) * alpha;
-        if (std::abs(newUpp / targetUpp_ - 1.0) < kSnapEps) {
-            newUpp = targetUpp_; targetUpp_ = 0.0; hasAnchor_ = false;
-        }
-        if (newUpp != cur) {                       // <-- P1-7: не signalling «изменилось» вхолостую
+        if (std::abs(newUpp / targetUpp_ - 1.0) < kSnapEps) newUpp = targetUpp_;
+        newUpp = std::clamp(newUpp, minUnitsPerPixel(doc.camera), 4.0);          // <-- ДО сравнения
+        if (newUpp != cur) {
             doc.camera.unitsPerPixel = newUpp;
             doc.camera.cx = anchorWorld_.x - (anchorScreen_.x - 0.5 * fbW) * newUpp;
             doc.camera.cy = anchorWorld_.y - (anchorScreen_.y - 0.5 * fbH) * newUpp;
             changed = true;
         }
+        if (newUpp == targetUpp_) { targetUpp_ = 0.0; hasAnchor_ = false; }
     }
 
     lastRawX_ = rawX_; lastRawY_ = rawY_;

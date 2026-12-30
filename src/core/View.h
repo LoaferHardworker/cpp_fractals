@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+inline constexpr double kMaxUnitsPerPixel = 4.0;
+
 // Экранные координаты: пиксели ФРЕЙМБУФЕРА, Y ВВЕРХ (как gl_FragCoord).
 struct ScreenPt { double x, y; };
 
@@ -27,7 +29,7 @@ inline ScreenPt worldToScreen(const Camera& c, int fbW, int fbH, double wx, doub
 // ЕДИНСТВЕННАЯ точка, где масштаб приводится к допустимому диапазону.
 // Вызывать после всех изменений камеры за кадр.
 inline void clampCamera(Camera& c) {
-    c.unitsPerPixel = std::clamp(c.unitsPerPixel, minUnitsPerPixel(c), 4.0);
+    c.unitsPerPixel = std::clamp(c.unitsPerPixel, minUnitsPerPixel(c), kMaxUnitsPerPixel);
 }
 
 // только сдвиг, масштаб не трогаем — иначе панорама не 1:1
@@ -39,7 +41,7 @@ inline void panByPixels(Camera& c, double dxPix, double dyPix) {
 // мгновенный зум с якорем (нужен на этапе 3.2 для «центрировать на точке»)
 inline void zoomAt(Camera& c, int fbW, int fbH, double sx, double sy, double factor) {
     ScreenPt w = screenToWorld(c, fbW, fbH, sx, sy);
-    double upp = std::clamp(c.unitsPerPixel * factor, minUnitsPerPixel(c), 4.0);
+    double upp = std::clamp(c.unitsPerPixel * factor, minUnitsPerPixel(c), kMaxUnitsPerPixel);
     c.unitsPerPixel = upp;
     c.cx = w.x - (sx - 0.5 * fbW) * upp;
     c.cy = w.y - (sy - 0.5 * fbH) * upp;
