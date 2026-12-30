@@ -12,33 +12,24 @@ uniform float u_p[8];      // именованные параметры из Doc
 
 // {{FUNCTION_BODY}}
 
+#ifndef FAR_DEGREE
+#  define FAR_DEGREE 0.0     // 0 = промотка выключена (cos, exp, ... — своя динамика)
+#endif
+
 int farForward(inout vec2 z) {
-    const float R = 1e6;                       // R^5 = 1e30
+    if (FAR_DEGREE <= 0.0) return 0;
+    const float R = 1e6;
     float r = cnorm(z);
     if (r < R) return 0;
-    float c = 1.0 - u_p[0] / 5.0;              // асимптотическое сжатие с учётом релаксации
+    float c = 1.0 - u_p[0] / FAR_DEGREE;              // асимптотическое сжатие с учётом релаксации
     if (c <= 0.0 || c >= 1.0) return 0;
     float k = ceil(log(r / R) / (-log(c)));
-    if (k < 1.0) return 0;                     // обязательно: иначе вечный холостой цикл
+    if (k < 1.0) return 0;
     z *= pow(c, k);
     return int(min(k, 1e9));                   // min — чтобы не переполнить int
 }
 
 void main() {
-    // vec2 z = u_center + (gl_FragCoord.xy - 0.5 * u_res) * u_scale;
-    // float relax = u_p[0];          // релаксация: 1.0 = классический Ньютон
-    // float it = 0.0;
-    // bool converged = false, bad = false;
-
-    // for (int i = 0; i < u_maxIter; ++i) {
-    //     vec4 fd = f_df(z);         // (Re f, Im f, Re f', Im f')
-    //     vec2 dz = cdiv(fd.xy, fd.zw);
-    //     z -= relax * dz;
-    //     it = float(i);
-    //     if (isnan(z.x) || isnan(z.y) || cnorm(z) > 1e12) { bad = true; break; }
-    //     if (cnorm(dz) < u_eps) { converged = true; break; }
-    // }
-
     vec2 z = u_center + (gl_FragCoord.xy - 0.5 * u_res) * u_scale;
     float relax = u_p[0];
     float it = 0.0;        // настоящие итерации — может быть огромной, это честно
@@ -61,9 +52,12 @@ void main() {
         }
         bool stuck = (nz == z);            // шаг меньше ulp: дальше float не умеет
         z = nz;
-        if (stuck || cnorm(dz) <= u_eps) { converged = true; break; }
+        float tol = u_eps * max(1.0, cnorm(z));
+        if (stuck || cnorm(dz) <= tol) { converged = true; break; }
     }
 
     vec3 col = vec3(0.5+0.5*cos(z.x + dot(z, z)), 0.5+0.5*sin(z.y + 0.9*dot(z, z)), 0.5+0.5*tanh(z.x*z.x + z.y*z.y));
+    if (!converged) col = vec3(2.0, sin(u_center.x/u_scale), cos(u_center.y/u_scale));
+    if (singular) col = vec3(0.0);
     outColor = vec4(col, 1.0);
 }

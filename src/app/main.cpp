@@ -87,7 +87,8 @@ int main(int argc, char** argv) {
     // Инициализация: применяем первую формулу и собираем шейдер
     applyFractal();
     if (!rebuild()) { 
-        std::fprintf(stderr, "стартовый шейдер не собрался\n"); 
+        std::fprintf(stderr, "стартовый шейдер не собрался\n");
+        ctx.shutdown(); 
         return 1; 
     }
 
@@ -156,27 +157,28 @@ int main(int argc, char** argv) {
         }
 
         if (keys.pressed(w, GLFW_KEY_ESCAPE)) break;
-        if (keys.pressed(w, GLFW_KEY_R)) { if (rebuild()) {dirty = true; changed = true;} }
-        if (keys.pressed(w, GLFW_KEY_1)) { quality.baseScale = 0.5f; dirty = true; changed = true; }
-        if (keys.pressed(w, GLFW_KEY_2)) { quality.baseScale = 1.0f; dirty = true; changed = true; }
-        if (keys.pressed(w, GLFW_KEY_3)) { quality.baseScale = 2.0f; dirty = true; changed = true; }
-        if (keys.pressed(w, GLFW_KEY_LEFT_BRACKET))  { doc.bump("a", -0.05f); dirty = true; changed = true; }
-        if (keys.pressed(w, GLFW_KEY_RIGHT_BRACKET)) { doc.bump("a", +0.05f); dirty = true; changed = true; }
+        if (keys.pressed(w, GLFW_KEY_R)) { if (rebuild()) {dirty = true; } }
+        if (keys.pressed(w, GLFW_KEY_1)) { quality.baseScale = 0.5f; dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_2)) { quality.baseScale = 1.0f; dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_3)) { quality.baseScale = 2.0f; dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_LEFT_BRACKET))  { doc.bump("a", -0.05f); dirty = true; }
+        if (keys.pressed(w, GLFW_KEY_RIGHT_BRACKET)) { doc.bump("a", +0.05f); dirty = true; }
         if (keys.pressed(w, GLFW_KEY_0)) {
             doc.camera = Camera{};
             for (size_t i = 0; i < doc.params.size(); ++i) doc.params[i].value = def->params[i].def;
             dirty = true;
         }
         if (keys.pressed(w, GLFW_KEY_F)) {
+            int tw = std::max(1, int(fbW * quality.baseScale));
+            int th = std::max(1, int(fbH * quality.baseScale));
+            renderer.ensureTarget(tw, th);
+            renderer.draw(shader, makeUniforms(doc, tw, th, quality.baseScale));
             std::vector<uint8_t> px;
             renderer.readPixels(px);
-            // char name[64];
-            // std::snprintf(name, sizeof(name), "fractal_%03d.png", ++shot);
-            // savePngRGBA(name, renderer.targetW(), renderer.targetH(), px.data());
-
             char name[96];
             std::snprintf(name, sizeof(name), "%s_%03d.png", def->id.c_str(), ++shot);
-            savePngRGBA(name, renderer.targetW(), renderer.targetH(), px.data());
+            savePngRGBA(name, tw, th, px.data());
+            dirty = true;                       // вернуть экранное качество
         }
         if (keys.pressed(w, GLFW_KEY_TAB)) {
             cur = (cur + 1) % defs.size();           // следующая формула по кругу
@@ -210,6 +212,18 @@ int main(int argc, char** argv) {
         }
         renderer.present(fbW, fbH);
         ctx.present();
+
+        fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;
+        if (now - titleT > 0.2) {
+            titleT = now;
+            char buf[320];
+            std::snprintf(buf, sizeof(buf),
+                "%s | z=(%.6g, %.6g) | zoom %.4g | %.2fx | %.0f fps%s",
+                def->id.c_str(), input.mouseWorld().x, input.mouseWorld().y,
+                baseUpp / doc.camera.unitsPerPixel, eff, fps,
+                atPrecisionLimit(doc.camera) ? " | [PRECISION LIMIT]" : "");
+            glfwSetWindowTitle(w, buf);
+        }
     }
 
     renderer.shutdown();
