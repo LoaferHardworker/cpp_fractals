@@ -25,7 +25,7 @@ public:
     GLuint texture() const { return tex_; }
     int targetW() const { return tw_; }
     int targetH() const { return th_; }
-    void draw(const Shader& sh, const FractalUniforms& u, int tileSide = 0);
+    void draw(const Shader& sh, const FractalUniforms& u, int tileSide = 0, bool syncTiles = false);
 private:
     GLuint vao_ = 0, fbo_ = 0, tex_ = 0;
     int tw_ = 0, th_ = 0;

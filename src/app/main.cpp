@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
 
     std::printf("формула: %s\n", def->id.c_str());
     std::printf("ЛКМ — панорама | колесо — зум к курсору | стрелки, +/- — то же\n"
-                "Tab — формула | R — перезагрузить | F — PNG | 1/2/3/4 — качество | 0 — сброс\n");
+                "Tab — формула | R — перезагрузить | F — PNG | 1/2/3 — качество | 0 — сброс\n");
 
     InputController input; input.attach(ctx.window());
     Quality quality;
@@ -140,7 +140,6 @@ int main(int argc, char** argv) {
         if (keys.pressed(w, GLFW_KEY_1)) { quality.baseScale = 0.5f; quality.resetAuto(); }
         if (keys.pressed(w, GLFW_KEY_2)) { quality.baseScale = 1.0f; quality.resetAuto(); }
         if (keys.pressed(w, GLFW_KEY_3)) { quality.baseScale = 2.0f; quality.resetAuto(); }
-        if (keys.pressed(w, GLFW_KEY_4)) { quality.baseScale = 4.0f; quality.resetAuto(); }
         if (keys.pressed(w, GLFW_KEY_LEFT_BRACKET))  { doc.bump("a", -0.05f); changed = true; }
         if (keys.pressed(w, GLFW_KEY_RIGHT_BRACKET)) { doc.bump("a", +0.05f); changed = true; }
         if (keys.pressed(w, GLFW_KEY_0)) {
@@ -156,7 +155,7 @@ int main(int argc, char** argv) {
             int tw = std::max(1, int(fbW * quality.baseScale));
             int th = std::max(1, int(fbH * quality.baseScale));
             renderer.ensureTarget(tw, th);
-            renderer.draw(shader, makeUniforms(doc, tw, th, quality.baseScale), kTileSide);
+            renderer.draw(shader, makeUniforms(doc, tw, th, quality.baseScale), kTileSide, true);
             std::vector<uint8_t> px;
             renderer.readPixels(px);
             char name[96];

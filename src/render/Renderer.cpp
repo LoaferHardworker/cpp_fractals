@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <algorithm> 
 
-void Renderer::draw(const Shader& sh, const FractalUniforms& u, int tileSide) {
+void Renderer::draw(const Shader& sh, const FractalUniforms& u, int tileSide, bool syncTiles) {
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     glBindVertexArray(vao_);
     sh.use();
@@ -33,7 +33,7 @@ void Renderer::draw(const Shader& sh, const FractalUniforms& u, int tileSide) {
                            std::min(tileSide, th_ - y));
                 glDrawArrays(GL_TRIANGLES, 0, 3);
                 // glFinish();          // каждый тайл завершается заведомо быстрее 2 с
-                glFlush();
+                if (syncTiles) glFinish(); else glFlush();
             }
         }
         glViewport(0, 0, tw_, th_);  // вернуть для последующих проходов (ImGui на этапе 3)

@@ -9,6 +9,7 @@ uniform float u_scale;     // комплексных единиц на ПИКС�
 uniform int   u_maxIter;
 uniform float u_eps;
 uniform float u_p[8];      // именованные параметры из Document
+uniform float u_unitsPerPixel;
 
 // {{FUNCTION_BODY}}
 
