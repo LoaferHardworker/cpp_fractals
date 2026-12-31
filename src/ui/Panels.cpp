@@ -18,7 +18,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
                 const CanvasRect& cv, double now) {
     auto& defs = fractalRegistry();
 
-    // Дефолт экспорта = текущий канвас, иначе аспект 16:9 тихо режет кадр по вертикали.
     if (!ui.exportSizeInit) {
         ui.exportW = std::max(1, int(std::lround(cv.w)));
         ui.exportH = std::max(1, int(std::lround(cv.h)));
@@ -29,7 +28,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
     ImGui::Begin("Controls");
 
-    // --- выбор фрактала ---
     int curIdx = 0;
     for (size_t i = 0; i < defs.size(); ++i)
         if (&defs[i] == def) { curIdx = int(i); break; }
@@ -43,7 +41,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         ImGui::EndCombo();
     }
 
-    // --- диагностика ---
     if (!ui.compileError.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 110, 110, 255));
         ImGui::TextWrapped("%s", ui.compileError.c_str());
@@ -53,7 +50,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     if (!ui.warning.empty())
         ImGui::TextColored(ImVec4(1.f, 0.8f, 0.3f, 1.f), "%s", ui.warning.c_str());
 
-    // --- формула ---
     if (def->kind == FractalKind::NewtonExpr) {
         if (ImGui::InputText("f(z)", ui.exprBuf, sizeof(ui.exprBuf),
                              ImGuiInputTextFlags_EnterReturnsTrue))
@@ -63,7 +59,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         ImGui::TextDisabled("z, i, pi, e; sin cos tan exp log sqrt pow conj abs re im");
     }
 
-    // --- параметры ---
     ImGui::SeparatorText("params");
     ImGui::TextDisabled("uniform slots %d / %d", doc.slotsUsed(), Document::kMaxSlots);
 
@@ -73,7 +68,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         bool anyPlaying = false;
         for (int c = 0; c < ncomp; ++c) anyPlaying |= p.anim[c].playing;
 
-        // ручное редактирование глушит треки этого параметра — как в Desmos
         auto edited = [&](bool ch) {
             if (!ch) return;
             for (int c = 0; c < ncomp; ++c) p.anim[c].playing = false;
@@ -119,7 +113,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
                 if (limits[0] >= limits[1]) limits[1] = limits[0] + 1e-6f;
                 p.minv = limits[0]; p.maxv = limits[1];
                 clampParam(p);
-                // диапазон изменился — сохраняем текущее значение, чтобы не было скачка
                 for (int c = 0; c < ncomp; ++c)
                     if (p.anim[c].playing) reanchorTrack(doc, p, c);
                 act.paramsChanged = true;
@@ -169,7 +162,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         ImGui::PopID();
     }
 
-    // --- транспорт анимации ---
     ImGui::SeparatorText("animation");
     if (ImGui::Button(doc.anim.playing ? "Pause [space]" : "Play [space]")) toggleMasterPlay(doc);
     ImGui::SameLine();
@@ -193,7 +185,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     if (ImGui::SmallButton("x2 range")) doc.anim.scrubRange *= 2.0;
     ImGui::TextDisabled("t = %.3f animation seconds", doc.anim.time);
 
-    // --- качество ---
     ImGui::SeparatorText("quality");
     if (ImGui::SliderInt("max iterations", &doc.maxIter, 16, 1024)) quality.touch(now);
     const char* colorModes[] = {"roots hash", "phase", "psychedelic"};
@@ -213,14 +204,12 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     ImGui::Text("gpu %.1f ms | inter %.2f | anim %.2f | %.0f fps",
                 gpuMs, quality.interactiveScale, quality.animScale, fps);
 
-    // --- вид ---
     ImGui::SeparatorText("view");
     ImGui::Text("center (%.8g, %.8g)", doc.camera.cx, doc.camera.cy);
     ImGui::Text("zoom %.4g%s", baseUpp / doc.camera.unitsPerPixel,
                 atPrecisionLimit(doc.camera) ? " [LIMIT]" : "");
     if (ImGui::Button("Reset view")) act.resetView = true;
 
-    // --- экспорт ---
     ImGui::SeparatorText("export");
     const double aspect = cv.h / std::max(cv.w, 1.0);
     if (ImGui::InputInt("width", &ui.exportW)) {
@@ -246,7 +235,7 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
 
     const int ss = 1 << ui.ssIndex;
     const double upp = doc.camera.unitsPerPixel;
-    const double worldW = cv.w * upp;                       // горизонтальный охват всегда экранный
+    const double worldW = cv.w * upp;
     const double worldH = ui.exportW > 0
                         ? worldW * double(ui.exportH) / double(ui.exportW) : 0.0;
     const double screenH = cv.h * upp;
@@ -262,9 +251,7 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         ImGui::PopStyleColor();
     }
 
-    ImGui::End();
-
-        // --- экспорт видео ---
+    // --- Video export section ---
     ImGui::SeparatorText("export video");
     
     if (doc.params.empty()) {
@@ -272,12 +259,11 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     } else {
         ImGui::TextDisabled("параметр времени:");
         
-        // Комбо с именами параметров
         std::vector<const char*> names;
         names.push_back("(none)");
         for (const auto& p : doc.params) names.push_back(p.name.c_str());
         
-        int selected = ui.videoTimeParam + 1;  // +1 из-за "(none)"
+        int selected = ui.videoTimeParam + 1;
         if (ImGui::Combo("time param", &selected, names.data(), names.size())) {
             ui.videoTimeParam = selected - 1;
         }
@@ -293,7 +279,7 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         const char* codecs[] = {"H.264 (MP4)", "VP9 (WebM)", "PNG sequence"};
         ImGui::Combo("codec", &ui.videoCodec, codecs, 3);
         
-        if (ui.videoCodec != 2) {  // не PNG
+        if (ui.videoCodec != 2) {
             ImGui::SliderInt("CRF (quality)", &ui.videoCrf, 0, 51);
             ImGui::SameLine();
             ImGui::TextDisabled(ui.videoCrf < 18 ? "(lossless)" : 
@@ -314,4 +300,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
             if (ImGui::Button("Cancel")) act.videoCancel = true;
         }
     }
+
+    ImGui::End();
 }

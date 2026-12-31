@@ -1,36 +1,27 @@
 #pragma once
-#include <cstdint>
 #include <string>
-
-enum class VideoCodec {
-    H264,    // MP4, хорошая совместимость
-    VP9,     // WebM, открытый
-    PNG      // последовательность PNG (для отладки)
-};
-
-struct VideoSettings {
-    int width = 1920;
-    int height = 1080;
-    int fps = 30;
-    int supersample = 1;           // 1x, 2x, 4x
-    VideoCodec codec = VideoCodec::H264;
-    int crf = 23;                  // constant rate factor (качество, 0-51, ниже=лучше)
-    std::string output = "video.mp4";
-};
+#include <cstdint>
 
 class VideoWriter {
 public:
+    VideoWriter() = default;
     ~VideoWriter();
     
-    bool open(const VideoSettings& settings);
-    bool writeFrame(const uint8_t* rgba, int w, int h);
+    // Открыть pipe в ffmpeg
+    bool open(int width, int height, int fps, const std::string& outputPath,
+              int codecQuality = 23, const std::string& codec = "libx264");
+    
+    // Записать один кадр RGBA
+    bool writeFrame(const uint8_t* rgba, int width, int height);
+    
+    // Закрыть pipe
     void close();
     
-    bool isOpen() const { return proc_ != nullptr; }
-    int framesWritten() const { return frames_; }
-    
+    bool isOpen() const { return pipe_ != nullptr; }
+
 private:
-    void* proc_ = nullptr;         // FILE* на Linux, HANDLE на Windows
-    VideoSettings settings_;
-    int frames_ = 0;
+    void* pipe_ = nullptr;  // FILE* на Linux, HANDLE на Windows
+    int width_ = 0;
+    int height_ = 0;
+    std::string outputPath_;
 };

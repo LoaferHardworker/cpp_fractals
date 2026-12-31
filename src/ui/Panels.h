@@ -10,23 +10,23 @@ struct UiState {
     char exprBuf[1024] = {};
     std::string compileError;
     int errorPos = -1;
-    std::string warning;         // предупреждения компиляции (неголоморфность)
-    std::string exportError;     // отдельное поле: не затирает warning
+    std::string warning;
+    std::string exportError;
     int exportW = 1920, exportH = 1080;
-    int ssIndex = 0;             // 0=1x, 1=2x, 2=4x
+    int ssIndex = 0;
     bool lockAspect = true;
-    bool exportSizeInit = false; // первый кадр подставляет размер канваса
+    bool exportSizeInit = false;
     char exportPath[512] = "export.png";
-
-    // --- видео ---
-    int videoTimeParam = -1;       // индекс в doc.params, -1 = нет
-    float videoDuration = 4.0f;    // секунды
+    
+    // Video export settings
+    int videoTimeParam = -1;
+    float videoDuration = 4.0f;
     int videoFps = 30;
-    int videoCodec = 0;            // 0=H264, 1=VP9, 2=PNG
+    int videoCodec = 0;
     int videoCrf = 23;
     char videoPath[256] = "video.mp4";
     bool videoExporting = false;
-    float videoProgress = 0.0f;    // 0..
+    float videoProgress = 0.0f;
 };
 
 struct UiActions {
@@ -35,8 +35,7 @@ struct UiActions {
     bool paramsChanged = false;
     bool resetView = false;
     bool exportNow = false;
-    bool animScrubbed = false;   // время перемотали вручную — применить без advance
-
+    bool animScrubbed = false;
     bool videoStart = false;
     bool videoCancel = false;
 };

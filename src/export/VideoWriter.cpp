@@ -11,83 +11,59 @@
 #  define PCLOSE pclose
 #endif
 
-bool VideoWriter::open(const VideoSettings& s) {
+VideoWriter::~VideoWriter() {
     close();
-    settings_ = s;
-    frames_ = 0;
+}
+
+bool VideoWriter::open(int width, int height, int fps, const std::string& outputPath,
+                       int codecQuality, const std::string& codec) {
+    if (pipe_) close();
     
-    const int ss = s.supersample;
-    const int w = s.width * ss;
-    const int h = s.height * ss;
+    width_ = width;
+    height_ = height;
+    outputPath_ = outputPath;
     
     char cmd[1024];
-    if (s.codec == VideoCodec::PNG) {
-        // Для отладки: пишем PNG в папку frames/
+    if (codec == "libx264") {
+        // H.264 через pipe
         std::snprintf(cmd, sizeof(cmd),
-            "mkdir -p frames 2>/dev/null || md frames 2>nul");
-        std::system(cmd);
-        proc_ = reinterpret_cast<void*>(1);  // маркер
-        return true;
-    }
-    
-    const char* codecArgs = "";
-    if (s.codec == VideoCodec::H264) {
-        codecArgs = "-c:v libx264 -pix_fmt yuv420p -preset medium -crf";
+            "ffmpeg -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i - "
+            "-c:v libx264 -pix_fmt yuv420p -preset medium -crf %d %s 2>&1",
+            width, height, fps, codecQuality, outputPath.c_str());
+    } else if (codec == "libvpx-vp9") {
+        // VP9 (WebM)
+        std::snprintf(cmd, sizeof(cmd),
+            "ffmpeg -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i - "
+            "-c:v libvpx-vp9 -b:v 0 -crf %d %s 2>&1",
+            width, height, fps, codecQuality, outputPath.c_str());
     } else {
-        codecArgs = "-c:v libvpx-vp9 -pix_fmt yuv420p -b:v 0 -crf";
+        std::fprintf(stderr, "VideoWriter: неизвестный кодек %s\n", codec.c_str());
+        return false;
     }
     
-    // ffmpeg принимает raw rgba, кодирует в видео
-    std::snprintf(cmd, sizeof(cmd),
-        "ffmpeg -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i - "
-        "%s %d -an %s 2>&1",
-        w, h, s.fps, codecArgs, s.crf, s.output.c_str());
-    
-    proc_ = POPEN(cmd, "wb");
-    if (!proc_) {
+    pipe_ = POPEN(cmd, "wb");
+    if (!pipe_) {
         std::fprintf(stderr, "VideoWriter: не удалось запустить ffmpeg\n");
         return false;
     }
+    
     return true;
 }
 
-bool VideoWriter::writeFrame(const uint8_t* rgba, int w, int h) {
-    if (!proc_) return false;
-    
-    if (settings_.codec == VideoCodec::PNG) {
-        // Для отладки: пишем PNG
-        char path[256];
-        std::snprintf(path, sizeof(path), "frames/frame_%05d.png", frames_);
-        FILE* f = std::fopen(path, "wb");
-        if (f) {
-            std::fwrite(rgba, 4, size_t(w) * h, f);
-            std::fclose(f);
-        }
-        ++frames_;
-        return true;
-    }
-    
-    // Raw RGBA в pipe
-    size_t sz = size_t(w) * h * 4;
-    size_t written = std::fwrite(rgba, 1, sz, reinterpret_cast<FILE*>(proc_));
-    if (written != sz) {
-        std::fprintf(stderr, "VideoWriter: ошибка записи (frame %d)\n", frames_);
+bool VideoWriter::writeFrame(const uint8_t* rgba, int width, int height) {
+    if (!pipe_ || width != width_ || height != height_) {
         return false;
     }
-    ++frames_;
-    return true;
+    
+    size_t frameSize = size_t(width) * height * 4;
+    size_t written = std::fwrite(rgba, 1, frameSize, static_cast<FILE*>(pipe_));
+    
+    return written == frameSize;
 }
 
 void VideoWriter::close() {
-    if (proc_) {
-        if (settings_.codec != VideoCodec::PNG) {
-            PCLOSE(reinterpret_cast<FILE*>(proc_));
-        }
-        proc_ = nullptr;
-        frames_ = 0;
+    if (pipe_) {
+        PCLOSE(static_cast<FILE*>(pipe_));
+        pipe_ = nullptr;
     }
-}
-
-VideoWriter::~VideoWriter() {
-    close();
 }
