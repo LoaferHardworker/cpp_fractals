@@ -1,4 +1,5 @@
 #pragma once
+#include "core/Animation.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@ struct Param {
     float minv = -2.f, maxv = 2.f;
     int  slot = -1;
     bool reserved = false;      // не удаляется при чистке неиспользуемых (relaxation)
+    AnimTrack anim[2];          // [0]=re, [1]=im; для Real второй не используется
 };
 
 struct Camera {
@@ -27,7 +29,7 @@ struct Document {
     int   maxIter   = 256;
     float eps       = 5e-7f;
     int   colorMode = 0;
-    double time     = 0.0;      // этап 3.3
+    Animation anim;             // заменило прежнее поле time
 
     static constexpr int kMaxSlots = 16;
 
@@ -51,4 +53,6 @@ struct Document {
             s = std::max(s, p.slot + (p.kind == ParamKind::Complex ? 2 : 1));
         return s;
     }
+    // makeUniforms молча丢掉 лишнее — лучше поймать это до сборки шейдера.
+    bool slotsOverflow() const { return slotsUsed() > kMaxSlots; }
 };

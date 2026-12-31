@@ -43,6 +43,7 @@ target_link_libraries(imgui_lib PUBLIC glfw)
 add_executable(cpp_fractals
   src/app/main.cpp
   src/app/InputController.cpp
+  src/core/Animation.cpp
   src/render/GLContext.cpp
   src/render/Shader.cpp
   src/render/Renderer.cpp

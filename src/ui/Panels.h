@@ -15,6 +15,7 @@ struct UiState {
     int exportW = 1920, exportH = 1080;
     int ssIndex = 0;             // 0=1x, 1=2x, 2=4x
     bool lockAspect = true;
+    bool exportSizeInit = false; // первый кадр подставляет размер канваса
     char exportPath[512] = "export.png";
 };
 
@@ -24,9 +25,10 @@ struct UiActions {
     bool paramsChanged = false;
     bool resetView = false;
     bool exportNow = false;
+    bool animScrubbed = false;   // время перемотали вручную — применить без advance
 };
 
 void drawPanels(Document& doc, UiState& ui, UiActions& act,
                 const FractalDef* def, Quality& quality,
                 float gpuMs, float fps, double baseUpp,
-                const CanvasRect& cv);
+                const CanvasRect& cv, double now);

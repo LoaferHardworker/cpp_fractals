@@ -1,5 +1,6 @@
 #include "ui/Panels.h"
 #include "core/View.h"
+#include "core/Animation.h"
 #include "render/FractalRegistry.h"
 #include <imgui.h>
 #include <algorithm>
@@ -14,11 +15,18 @@ static void clampParam(Param& p) {
 void drawPanels(Document& doc, UiState& ui, UiActions& act,
                 const FractalDef* def, Quality& quality,
                 float gpuMs, float fps, double baseUpp,
-                const CanvasRect& cv) {
+                const CanvasRect& cv, double now) {
     auto& defs = fractalRegistry();
 
+    // Дефолт экспорта = текущий канвас, иначе аспект 16:9 тихо режет кадр по вертикали.
+    if (!ui.exportSizeInit) {
+        ui.exportW = std::max(1, int(std::lround(cv.w)));
+        ui.exportH = std::max(1, int(std::lround(cv.h)));
+        ui.exportSizeInit = true;
+    }
+
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
     ImGui::Begin("Controls");
 
     // --- выбор фрактала ---
@@ -35,14 +43,11 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
         ImGui::EndCombo();
     }
 
-    // --- диагностика: ВНЕ зависимости от типа фрактала ---
+    // --- диагностика ---
     if (!ui.compileError.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 110, 110, 255));
         ImGui::TextWrapped("%s", ui.compileError.c_str());
-        if (ui.errorPos >= 0) {
-            int pad = std::clamp(ui.errorPos, 0, 120);
-            ImGui::TextUnformatted((std::string(pad, ' ') + "^").c_str());
-        }
+        if (ui.errorPos >= 0) ImGui::TextDisabled("at column %d", ui.errorPos + 1);
         ImGui::PopStyleColor();
     }
     if (!ui.warning.empty())
@@ -50,7 +55,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
 
     // --- формула ---
     if (def->kind == FractalKind::NewtonExpr) {
-        // Буфер НЕ перезаполняется каждый кадр: иначе поле невозможно очистить.
         if (ImGui::InputText("f(z)", ui.exprBuf, sizeof(ui.exprBuf),
                              ImGuiInputTextFlags_EnterReturnsTrue))
             act.rebuild = true;
@@ -65,50 +69,133 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
 
     for (auto& p : doc.params) {
         ImGui::PushID(p.name.c_str());
+        const int ncomp = (p.kind == ParamKind::Complex) ? 2 : 1;
+        bool anyPlaying = false;
+        for (int c = 0; c < ncomp; ++c) anyPlaying |= p.anim[c].playing;
+
+        // ручное редактирование глушит треки этого параметра — как в Desmos
+        auto edited = [&](bool ch) {
+            if (!ch) return;
+            for (int c = 0; c < ncomp; ++c) p.anim[c].playing = false;
+            act.paramsChanged = true;
+        };
+
+        if (ImGui::SmallButton(anyPlaying ? "pause" : "play")) {
+            if (anyPlaying) {
+                for (int c = 0; c < ncomp; ++c) p.anim[c].playing = false;
+            } else {
+                for (int c = 0; c < ncomp; ++c) startTrack(doc, p, c);
+                doc.anim.playing = true;
+            }
+        }
+        ImGui::SameLine();
+
         if (ImGui::CollapsingHeader(p.name.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::Indent();
             if (p.kind == ParamKind::Complex) {
                 float v[2] = {p.re, p.im};
                 if (ImGui::DragFloat2("value", v, 0.005f, p.minv, p.maxv, "%.4f")) {
-                    p.re = v[0]; p.im = v[1];
-                    act.paramsChanged = true;
+                    p.re = v[0]; p.im = v[1]; edited(true);
                 }
                 float e[2] = {p.re, p.im};
-                // EnterReturnsTrue: клампим на коммите, а не на каждом нажатии клавиши
                 if (ImGui::InputFloat2("exact", e, "%.6f",
                                        ImGuiInputTextFlags_EnterReturnsTrue |
                                        ImGuiInputTextFlags_AutoSelectAll)) {
-                    p.re = e[0]; p.im = e[1];
-                    clampParam(p);
-                    act.paramsChanged = true;
+                    p.re = e[0]; p.im = e[1]; clampParam(p); edited(true);
                 }
             } else {
                 if (ImGui::DragFloat("value", &p.re, 0.01f, p.minv, p.maxv, "%.4f"))
-                    act.paramsChanged = true;
+                    edited(true);
                 float e = p.re;
                 if (ImGui::InputFloat("exact", &e, 0.f, 0.f, "%.6f",
                                       ImGuiInputTextFlags_EnterReturnsTrue |
                                       ImGuiInputTextFlags_AutoSelectAll)) {
-                    p.re = e;
-                    clampParam(p);
-                    act.paramsChanged = true;
+                    p.re = e; clampParam(p); edited(true);
                 }
             }
+
             float limits[2] = {p.minv, p.maxv};
             if (ImGui::DragFloat2("limits", limits, 0.1f, -1e6f, 1e6f, "%.3f")) {
                 if (limits[0] >= limits[1]) limits[1] = limits[0] + 1e-6f;
                 p.minv = limits[0]; p.maxv = limits[1];
                 clampParam(p);
+                // диапазон изменился — сохраняем текущее значение, чтобы не было скачка
+                for (int c = 0; c < ncomp; ++c)
+                    if (p.anim[c].playing) reanchorTrack(doc, p, c);
                 act.paramsChanged = true;
+            }
+
+            if (ImGui::TreeNode("animation")) {
+                for (int c = 0; c < ncomp; ++c) {
+                    AnimTrack& tr = p.anim[c];
+                    ImGui::PushID(c);
+                    if (ncomp == 2) ImGui::TextDisabled(c == 0 ? "re" : "im");
+
+                    if (ImGui::SmallButton(tr.playing ? "stop" : "run")) {
+                        if (tr.playing) tr.playing = false;
+                        else { startTrack(doc, p, c); doc.anim.playing = true; }
+                    }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(110);
+                    int mode = int(tr.mode);
+                    if (ImGui::Combo("mode", &mode, "loop\0ping-pong\0once\0")) {
+                        tr.mode = AnimMode(mode);
+                        reanchorTrack(doc, p, c);
+                    }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(80);
+                    int wave = int(tr.wave);
+                    if (ImGui::Combo("wave", &wave, "linear\0smooth\0")) {
+                        tr.wave = AnimWave(wave);
+                        reanchorTrack(doc, p, c);
+                    }
+                    ImGui::SetNextItemWidth(160);
+                    if (ImGui::DragFloat("speed", &tr.speed, 0.005f, 0.01f, 8.0f, "%.3f cyc/s")) {
+                        tr.speed = std::max(tr.speed, 0.01f);
+                        reanchorTrack(doc, p, c);
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%.1f s/cycle%s", trackPeriodSeconds(tr),
+                                        (tr.mode == AnimMode::Once && tr.finished) ? "  done" : "");
+                    ImGui::PopID();
+                    if (c + 1 < ncomp) ImGui::Separator();
+                }
+                if (p.kind == ParamKind::Complex && ImGui::Button("orbit preset"))
+                    orbitPreset(doc, p);
+                ImGui::TreePop();
             }
             ImGui::Unindent();
         }
         ImGui::PopID();
     }
 
+    // --- транспорт анимации ---
+    ImGui::SeparatorText("animation");
+    if (ImGui::Button(doc.anim.playing ? "Pause [space]" : "Play [space]")) toggleMasterPlay(doc);
+    ImGui::SameLine();
+    if (ImGui::Button("Restart")) { restartAnimation(doc); act.animScrubbed = true; }
+    ImGui::SameLine();
+    if (ImGui::Button("All"))  startAllTracks(doc);
+    ImGui::SameLine();
+    if (ImGui::Button("None")) stopAllTracks(doc);
+
+    ImGui::SetNextItemWidth(170);
+    ImGui::SliderFloat("speed scale", &doc.anim.speedScale, 0.05f, 4.0f, "%.2fx",
+                       ImGuiSliderFlags_Logarithmic);
+
+    double t = doc.anim.time, lo = 0.0, hi = doc.anim.scrubRange;
+    ImGui::SetNextItemWidth(210);
+    if (ImGui::SliderScalar("time", ImGuiDataType_Double, &t, &lo, &hi, "%.2f s")) {
+        doc.anim.time = t;
+        act.animScrubbed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("x2 range")) doc.anim.scrubRange *= 2.0;
+    ImGui::TextDisabled("t = %.3f animation seconds", doc.anim.time);
+
     // --- качество ---
     ImGui::SeparatorText("quality");
-    if (ImGui::SliderInt("max iterations", &doc.maxIter, 16, 1024)) quality.touch(ImGui::GetTime());
+    if (ImGui::SliderInt("max iterations", &doc.maxIter, 16, 1024)) quality.touch(now);
     const char* colorModes[] = {"roots hash", "phase", "psychedelic"};
     ImGui::Combo("coloring", &doc.colorMode, colorModes, 3);
 
@@ -121,7 +208,10 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     if (ImGui::RadioButton("2x", bs == 2.0f))   { quality.baseScale = 2.0f; q = true; }
     if (q) quality.resetAuto();
 
-    ImGui::Text("gpu %.1f ms | auto %.2f | %.0f fps", gpuMs, quality.interactiveScale, fps);
+    ImGui::SetNextItemWidth(170);
+    ImGui::SliderFloat("anim target", &quality.animTargetMs, 8.0f, 60.0f, "%.0f ms/frame");
+    ImGui::Text("gpu %.1f ms | inter %.2f | anim %.2f | %.0f fps",
+                gpuMs, quality.interactiveScale, quality.animScale, fps);
 
     // --- вид ---
     ImGui::SeparatorText("view");
@@ -139,7 +229,8 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     }
     if (ImGui::InputInt("height", &ui.exportH)) {
         ui.exportH = std::clamp(ui.exportH, 1, 16384);
-        if (ui.lockAspect) ui.exportW = std::max(1, int(std::lround(ui.exportH / std::max(aspect, 1e-9))));
+        if (ui.lockAspect)
+            ui.exportW = std::max(1, int(std::lround(ui.exportH / std::max(aspect, 1e-9))));
     }
     ImGui::Checkbox("lock aspect to canvas", &ui.lockAspect);
     const char* ssLabels[] = {"1x", "2x", "4x"};
@@ -154,7 +245,17 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     if (ImGui::Button("Export PNG")) act.exportNow = true;
 
     const int ss = 1 << ui.ssIndex;
-    ImGui::TextDisabled("= %lld x %lld px", (long long)ui.exportW * ss, (long long)ui.exportH * ss);
+    const double upp = doc.camera.unitsPerPixel;
+    const double worldW = cv.w * upp;                       // горизонтальный охват всегда экранный
+    const double worldH = ui.exportW > 0
+                        ? worldW * double(ui.exportH) / double(ui.exportW) : 0.0;
+    const double screenH = cv.h * upp;
+    ImGui::TextDisabled("= %lld x %lld px | world %.4g x %.4g",
+                        (long long)ui.exportW * ss, (long long)ui.exportH * ss, worldW, worldH);
+    if (screenH > 0.0 && std::abs(worldH - screenH) > 0.01 * screenH)
+        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.3f, 1.f),
+                           "aspect differs from canvas (screen height %.4g)", screenH);
+
     if (!ui.exportError.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 110, 110, 255));
         ImGui::TextWrapped("%s", ui.exportError.c_str());

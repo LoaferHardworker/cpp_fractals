@@ -1,5 +1,6 @@
 #include "core/Document.h"
 #include "core/View.h"
+#include "core/Animation.h"
 #include "core/expr/Expr.h"
 #include "render/GLContext.h"
 #include "render/Shader.h"
@@ -15,12 +16,14 @@
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <algorithm>
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
+#include <deque>
 
 static constexpr int kTileSide = 512;
 static constexpr long long kMaxExportPixels = 32'000'000LL;   // ~128 МБ текстура + readback
@@ -58,6 +61,7 @@ static void applyFractal(Document& doc, const FractalDef& def, const char* exprT
     doc.camera = Camera{};
     doc.camera.unitsPerPixel = def.defaultUpp;
     doc.params.clear();
+    doc.anim = Animation{};          // смена фрактала сбрасывает транспорт и треки
     for (const auto& pd : def.params) {
         Param p;
         p.name = pd.name;
@@ -93,7 +97,7 @@ static bool buildInto(Document& doc, const FractalDef& def, const std::string& s
             if (pre.ok) {
                 doc.params.erase(
                     std::remove_if(doc.params.begin(), doc.params.end(),
-                        [&](const Param& p) {
+                        [&pre](const Param& p) {
                             if (p.reserved) return false;
                             return std::find(pre.usedVars.begin(), pre.usedVars.end(), p.name)
                                    == pre.usedVars.end();
@@ -135,6 +139,13 @@ static bool buildInto(Document& doc, const FractalDef& def, const std::string& s
             ui.warning = "warning: conj/abs/re/im are not holomorphic";
     }
 
+    // makeUniforms молча выкидывает слоты за пределами u_p[16] — ловим это здесь.
+    if (doc.slotsOverflow()) {
+        ui.compileError = "too many parameters: " + std::to_string(doc.slotsUsed()) +
+                          " slots used, limit " + std::to_string(Document::kMaxSlots);
+        return false;
+    }
+
     std::string vs = loadGlsl("fullscreen.vert", shaderRoot);
     std::string fs = buildFragmentSource(def, shaderRoot, body);
     if (vs.empty() || fs.empty()) {
@@ -155,6 +166,10 @@ int main(int argc, char** argv) {
 
     GLContext ctx;
     if (!ctx.init(1280, 800, "cpp fractals")) { ctx.shutdown(); return 1; }
+
+    // GLFW трогает только LC_CTYPE, но если кто-то позже поставит LC_ALL="",
+    // strtod в лексере и snprintf("%.17g") в codegen начнут работать с запятой.
+    std::setlocale(LC_NUMERIC, "C");
 
     scanFractals(shaderRoot);
     auto& defs = fractalRegistry();
@@ -193,10 +208,13 @@ int main(int argc, char** argv) {
     float lastEff = -1.f;
     FractalUniforms uLast{};
     bool uLastValid = false;
-    double prevT = glfwGetTime(), titleT = 0, fps = 60;
+    double prevT = glfwGetTime(), titleT = 0;
+    std::deque<double> presentTimes;      // метки реально показанных кадров
+    double wallFps = 0.0;                 // частота показа, окно 1 с
     const double baseUpp = Camera{}.unitsPerPixel;
 
     std::printf("формула: %s\n", def->id.c_str());
+    std::printf("space — play/pause анимации | R — перезагрузить тело\n");
 
     while (!ctx.shouldClose()) {
         ctx.poll();
@@ -233,7 +251,7 @@ int main(int argc, char** argv) {
         ImGui::End();
         ImGui::PopStyleVar();
 
-        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp, cv);
+        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(wallFps), baseUpp, cv, now);
 
         // ---------- ввод ----------
         InputFrame in;
@@ -252,9 +270,12 @@ int main(int argc, char** argv) {
             if (ImGui::IsKeyDown(ImGuiKey_UpArrow))    dy -= sp;
             if (dx != 0 || dy != 0) { panByPixels(doc.camera, dx, dy); changed = true; }
             ScreenPt mid{ cv.w * 0.5, cv.h * 0.5 };
-            if (ImGui::IsKeyDown(ImGuiKey_Equal)) input.addScrollAt(dt * 8.0, mid);
-            if (ImGui::IsKeyDown(ImGuiKey_Minus)) input.addScrollAt(-dt * 8.0, mid);
-            if (ImGui::IsKeyPressed(ImGuiKey_R))  act.rebuild = true;   // hot-reload тела
+            if (ImGui::IsKeyDown(ImGuiKey_Equal) || ImGui::IsKeyDown(ImGuiKey_KeypadAdd))
+                input.addScrollAt(dt * 8.0, mid);
+            if (ImGui::IsKeyDown(ImGuiKey_Minus) || ImGui::IsKeyDown(ImGuiKey_KeypadSubtract))
+                input.addScrollAt(-dt * 8.0, mid);
+            if (ImGui::IsKeyPressed(ImGuiKey_R))     act.rebuild = true;
+            if (ImGui::IsKeyPressed(ImGuiKey_Space)) toggleMasterPlay(doc);
         }
 
         // ---------- переключение фрактала: транзакция ----------
@@ -284,7 +305,7 @@ int main(int argc, char** argv) {
             if (def->kind == FractalKind::NewtonExpr) trial.expression = ui.exprBuf;
             Shader trialShader;
             if (buildInto(trial, *def, shaderRoot, trialShader, ui)) {
-                doc = std::move(trial);
+                doc = std::move(trial);      // треки переезжают вместе с параметрами
                 shader = std::move(trialShader);
                 gpuTimer.invalidate();
                 dirty = true;
@@ -298,6 +319,14 @@ int main(int argc, char** argv) {
             changed = true;
         }
         if (act.paramsChanged) changed = true;
+
+        // ---------- анимация: чистая функция t; quality.touch НЕ зовём ----------
+        // Иначе isInteracting() останется true навсегда и полный кадр не нарисуется.
+        if (act.animScrubbed) { applyAnimation(doc, doc.anim.time); dirty = true; }
+        if (doc.anim.playing) {
+            advanceAnimation(doc, dt);
+            if (!applyAnimation(doc, doc.anim.time)) doc.anim.playing = false;  // все once доехали
+        }
 
         // ---------- экспорт ----------
         if (act.exportNow) {
@@ -330,7 +359,11 @@ int main(int argc, char** argv) {
         if (changed) { quality.touch(now); dirty = true; }
 
         // ---------- интерактивный рендер ----------
-        float eff = quality.effectiveScale(now, int(cv.w), int(cv.h));
+        Activity activity = quality.isInteracting(now) ? Activity::Interacting
+                          : (doc.anim.playing          ? Activity::Animating
+                                                       : Activity::Idle);
+
+        float eff = quality.effectiveScale(now, int(cv.w), int(cv.h), activity);
         if (eff != lastEff) { lastEff = eff; gpuTimer.invalidate(); }
 
         int tw = std::max(1, int(cv.w * eff));
@@ -342,30 +375,48 @@ int main(int argc, char** argv) {
         if (needDraw) {
             renderer.ensureTarget(tw, th);
             gpuTimer.begin();
-            renderer.draw(shader, u, kTileSide, /*syncTiles=*/eff >= quality.baseScale);
+            renderer.draw(shader, u, kTileSide, /*syncTiles=*/activity == Activity::Idle);
             gpuTimer.end();
             uLast = u;
             uLastValid = true;
             dirty = false;
         }
 
-        if (quality.isInteracting(now) && eff < quality.baseScale)
+        if (activity == Activity::Interacting && eff < quality.baseScale)
             quality.adaptToGpuTime(gpuTimer.takeMs());
+        else if (activity == Activity::Animating)
+            quality.adaptAnim(gpuTimer.takeMs());
 
         imgui.prepareRender();
         imgui.finishRender();
         ctx.present();
 
-        fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;
+        presentTimes.push_back(now);
+        while (!presentTimes.empty() && now - presentTimes.front() > 1.0)
+            presentTimes.pop_front();
+        wallFps = presentTimes.size() >= 2
+                ? double(presentTimes.size() - 1) / (now - presentTimes.front())
+                : 0.0;
+
+        // fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;
         if (now - titleT > 0.2) {
             titleT = now;
-            char buf[384];
+            const char* state =
+                activity == Activity::Interacting ? "busy" :
+                activity == Activity::Animating   ? "anim" :
+                needDraw                          ? "idle(render)" : "idle";
+
+            char animBuf[48] = "";
+            if (doc.anim.playing)
+                std::snprintf(animBuf, sizeof animBuf, " | t=%.2f", doc.anim.time);
+
+            char buf[512];
             std::snprintf(buf, sizeof(buf),
-                "%s | z=(%.6g, %.6g) | zoom %.4g | %.2fx (auto %.2f) | %.0f fps | gpu %.1f ms%s",
+                "%s | z=(%.6g, %.6g) | zoom %.4g | %.2fx | present %.0f fps | gpu %.1f ms | %s%s%s",
                 def->id.c_str(), input.mouseWorld().x, input.mouseWorld().y,
-                baseUpp / doc.camera.unitsPerPixel, eff, quality.interactiveScale,
-                fps, gpuTimer.lastMs(),
-                atPrecisionLimit(doc.camera) ? " | [PRECISION LIMIT]" : "");
+                baseUpp / doc.camera.unitsPerPixel, eff,
+                wallFps, gpuTimer.lastMs(), state, animBuf,
+                atPrecisionLimit(doc.camera) ? " | [LIMIT]" : "");
             glfwSetWindowTitle(ctx.window(), buf);
         }
     }
