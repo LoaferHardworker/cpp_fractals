@@ -10,8 +10,8 @@ struct Param {
     ParamKind kind = ParamKind::Real;
     float re = 0.f, im = 0.f;
     float minv = -2.f, maxv = 2.f;
-    int slot = -1;
-    bool reserved = false;
+    int  slot = -1;
+    bool reserved = false;      // не удаляется при чистке неиспользуемых (relaxation)
 };
 
 struct Camera {
@@ -26,8 +26,8 @@ struct Document {
     std::vector<Param> params;
     int   maxIter   = 256;
     float eps       = 5e-7f;
-    int   colorMode = 0;            // 0 roots-hash, 1 phase, 2 psychedelic
-    double time     = 0.0;          // этап 3.3
+    int   colorMode = 0;
+    double time     = 0.0;      // этап 3.3
 
     static constexpr int kMaxSlots = 16;
 
@@ -40,29 +40,15 @@ struct Document {
         return nullptr;
     }
 
+    // Единственная точка перенумерации. Вызывать ТОЛЬКО до финального codegen.
     void assignSlots() {
         int s = 0;
-        for (auto& p : params) {
-            p.slot = s;
-            s += (p.kind == ParamKind::Complex ? 2 : 1);
-        }
+        for (auto& p : params) { p.slot = s; s += (p.kind == ParamKind::Complex ? 2 : 1); }
     }
-
-    Param& ensure(const std::string& n, ParamKind k = ParamKind::Real) {
-        if (auto* p = find(n)) return *p;
-        Param p;
-        p.name = n;
-        p.kind = k;
-        p.re = (k == ParamKind::Complex ? -0.8f : 1.0f);
-        p.im = 0.156f;
-        p.minv = -2.f; p.maxv = 2.f;
-        params.push_back(p);
-        assignSlots();
-        return params.back();
-    }
-
-    void bump(const char* n, float d) {
-        if (auto* p = find(n))
-            p->re = std::clamp(p->re + d, p->minv, p->maxv);
+    int slotsUsed() const {
+        int s = 0;
+        for (const auto& p : params)
+            s = std::max(s, p.slot + (p.kind == ParamKind::Complex ? 2 : 1));
+        return s;
     }
 };

@@ -19,9 +19,11 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
-static constexpr int kTileSide = 512;   // 0.26 Mpx на draw call — заведомо ниже порога TDR
+static constexpr int kTileSide = 512;
+static constexpr long long kMaxExportPixels = 32'000'000LL;   // ~128 МБ текстура + readback
 
 static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float effScale) {
     FractalUniforms u{};
@@ -30,7 +32,9 @@ static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float e
     u.center[0] = float(doc.camera.cx);
     u.center[1] = float(doc.camera.cy);
     u.scale = float(doc.camera.unitsPerPixel / effScale);
-    u.unitsPerPixel = float(doc.camera.unitsPerPixel);   // не зависит от качества
+    // Для экрана это пиксель КАНВАСА: картинка обязана быть одинаковой при 0.45x и 1x.
+    // Для экспорта main подменяет это на пиксель ЦЕЛИ.
+    u.unitsPerPixel = float(doc.camera.unitsPerPixel);
     u.maxIter = doc.maxIter;
     u.eps = doc.eps;
     u.colorMode = doc.colorMode;
@@ -43,9 +47,15 @@ static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float e
     return u;
 }
 
-static bool applyFractal(Document& doc, const FractalDef& def, UiState& ui) {
+static void setExprBuf(UiState& ui, const std::string& s) {
+    std::snprintf(ui.exprBuf, sizeof(ui.exprBuf), "%s", s.c_str());
+}
+
+// Готовит модель под фрактал. UiState не трогает — его синхронизирует вызывающий.
+static void applyFractal(Document& doc, const FractalDef& def, const char* exprText) {
     doc.fractalId = def.id;
     doc.maxIter = def.defaultMaxIter;
+    doc.camera = Camera{};
     doc.camera.unitsPerPixel = def.defaultUpp;
     doc.params.clear();
     for (const auto& pd : def.params) {
@@ -57,24 +67,43 @@ static bool applyFractal(Document& doc, const FractalDef& def, UiState& ui) {
         doc.params.push_back(p);
     }
     doc.assignSlots();
-    if (def.kind == FractalKind::NewtonExpr) {
-        doc.expression = ui.exprBuf[0] ? ui.exprBuf : "z^3 - 1";
-        std::strncpy(ui.exprBuf, doc.expression.c_str(), sizeof(ui.exprBuf) - 1);
-    }
+    if (def.kind == FractalKind::NewtonExpr)
+        doc.expression = (exprText && exprText[0]) ? exprText : "z^3 - 1";
     if (def.kind != FractalKind::Escape && !doc.params.empty())
         doc.params[0].reserved = true;
-    return true;
 }
 
-static bool tryCompileAndBuild(Document& doc, const FractalDef& def,
-                               const std::string& shaderRoot,
-                               Shader& shader, UiState& ui) {
+// Компилирует в переданные (пробные) doc/shader. Вызывающий коммитит их только при true.
+static bool buildInto(Document& doc, const FractalDef& def, const std::string& shaderRoot,
+                      Shader& outShader, UiState& ui) {
     ui.compileError.clear();
     ui.errorPos = -1;
     ui.warning.clear();
 
     std::string body;
     if (def.kind == FractalKind::NewtonExpr) {
+        // --- проход 1: разведка состава переменных ---
+        // Лимит слотов здесь заведомо большой: разведка не должна падать из-за
+        // мусорных слотов, которые мы как раз собираемся освободить.
+        {
+            expr::Symbols probe;
+            for (const auto& p : doc.params)
+                probe[p.name] = expr::Symbol{p.slot, p.kind == ParamKind::Complex};
+            auto pre = expr::compileNewton(doc.expression, probe, 4096);
+            if (pre.ok) {
+                doc.params.erase(
+                    std::remove_if(doc.params.begin(), doc.params.end(),
+                        [&](const Param& p) {
+                            if (p.reserved) return false;
+                            return std::find(pre.usedVars.begin(), pre.usedVars.end(), p.name)
+                                   == pre.usedVars.end();
+                        }),
+                    doc.params.end());
+                doc.assignSlots();      // компактно; финальный GLSL ещё НЕ сгенерирован
+            }
+        }
+
+        // --- проход 2: настоящий codegen по компактным слотам ---
         expr::Symbols syms;
         for (const auto& p : doc.params)
             syms[p.name] = expr::Symbol{p.slot, p.kind == ParamKind::Complex};
@@ -87,34 +116,21 @@ static bool tryCompileAndBuild(Document& doc, const FractalDef& def,
         }
         body = res.glsl;
 
-        // Слоты приходят ИЗ codegen и больше никогда не перенумеровываются.
-        // Новые параметры создаём с тем слотом, который уже зашит в GLSL.
+        // После этой точки слоты не меняются: они уже зашиты в GLSL.
         for (const auto& kv : syms) {
             Param* p = doc.find(kv.first);
             if (!p) {
                 Param np;
-                np.name  = kv.first;
-                np.kind  = kv.second.complex ? ParamKind::Complex : ParamKind::Real;
-                np.re    = 1.0f; np.im = 0.0f;
-                np.minv  = -2.0f; np.maxv = 2.0f;
-                np.slot  = kv.second.slot;
+                np.name = kv.first;
+                np.kind = kv.second.complex ? ParamKind::Complex : ParamKind::Real;
+                np.re = 1.0f; np.im = 0.0f;
+                np.minv = -2.0f; np.maxv = 2.0f;
+                np.slot = kv.second.slot;
                 doc.params.push_back(np);
             } else {
                 p->slot = kv.second.slot;
             }
         }
-
-        // удаляем неиспользуемые, кроме зарезервированных
-        doc.params.erase(
-            std::remove_if(doc.params.begin(), doc.params.end(),
-                [&](const Param& p) {
-                    if (p.reserved) return false;
-                    return std::find(res.usedVars.begin(), res.usedVars.end(), p.name)
-                           == res.usedVars.end();
-                }),
-            doc.params.end());
-        // НИКАКОГО assignSlots() здесь: перенумерация сломала бы уже скомпилированный GLSL
-
         if (res.nonHolomorphic)
             ui.warning = "warning: conj/abs/re/im are not holomorphic";
     }
@@ -125,7 +141,7 @@ static bool tryCompileAndBuild(Document& doc, const FractalDef& def,
         ui.compileError = "failed to assemble shader source";
         return false;
     }
-    if (!shader.build(vs, fs)) {
+    if (!outShader.build(vs, fs)) {
         ui.compileError = "shader compilation failed (see console)";
         return false;
     }
@@ -147,22 +163,25 @@ int main(int argc, char** argv) {
         ctx.shutdown(); return 1;
     }
 
+    size_t curIdx = 0;
+    for (size_t i = 0; i < defs.size(); ++i)
+        if (defs[i].id == "newton_expr") { curIdx = i; break; }
+    const FractalDef* def = &defs[curIdx];
+
     Document doc;
     UiState ui;
-    size_t curIdx = 0;
-    const FractalDef* def = &defs[curIdx];
-    applyFractal(doc, *def, ui);
+    applyFractal(doc, *def, nullptr);
+    setExprBuf(ui, doc.expression);
 
     Renderer renderer; renderer.init();
     Shader shader;
-    if (!tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
+    if (!buildInto(doc, *def, shaderRoot, shader, ui)) {
         std::fprintf(stderr, "стартовый шейдер не собрался: %s\n", ui.compileError.c_str());
         ctx.shutdown(); return 1;
     }
 
     GpuTimer gpuTimer;
-    if (!gpuTimer.init())
-        std::printf("GPU timer недоступен, авто-качество отключено\n");
+    if (!gpuTimer.init()) std::printf("GPU timer недоступен, авто-качество отключено\n");
 
     ImGuiLayer imgui;
     imgui.init(ctx.window());
@@ -172,7 +191,7 @@ int main(int argc, char** argv) {
 
     bool dirty = true;
     float lastEff = -1.f;
-    FractalUniforms uLast{};          // что фактически нарисовано в интерактивной цели
+    FractalUniforms uLast{};
     bool uLastValid = false;
     double prevT = glfwGetTime(), titleT = 0, fps = 60;
     const double baseUpp = Camera{}.unitsPerPixel;
@@ -188,16 +207,11 @@ int main(int argc, char** argv) {
         int fbW = ctx.width(), fbH = ctx.height();
         if (!fbW || !fbH) { ctx.present(); continue; }
 
-        // ---------- UI: панели ----------
         imgui.beginFrame();
         ImGuiIO& io = ImGui::GetIO();
         UiActions act;
-        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp);
 
-        // ---------- UI: канвас = фоновое окно во весь экран ----------
-        // Размер задаём КАЖДЫЙ кадр явно: окно ImGui без явного размера
-        // подгоняется под содержимое, а содержимое берётся из размера окна —
-        // эта циклическая зависимость и давала крошечный cv и мыльную картинку.
+        // ---------- канвас: фоновое окно во весь экран ----------
         ImGui::SetNextWindowPos(ImVec2(0.f, 0.f));
         ImGui::SetNextWindowSize(io.DisplaySize);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -219,6 +233,8 @@ int main(int argc, char** argv) {
         ImGui::End();
         ImGui::PopStyleVar();
 
+        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp, cv);
+
         // ---------- ввод ----------
         InputFrame in;
         in.mouseX = double(io.MousePos.x) * fbs.x;
@@ -228,7 +244,7 @@ int main(int argc, char** argv) {
         in.wheel = double(io.MouseWheel);
         bool changed = input.update(doc, cv, in, dt);
 
-        if (!io.WantTextInput) {                    // стрелки не едут, пока печатаешь формулу
+        if (!io.WantTextInput) {
             double dx = 0, dy = 0, sp = 700.0 * dt;
             if (ImGui::IsKeyDown(ImGuiKey_LeftArrow))  dx += sp;
             if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) dx -= sp;
@@ -236,38 +252,42 @@ int main(int argc, char** argv) {
             if (ImGui::IsKeyDown(ImGuiKey_UpArrow))    dy -= sp;
             if (dx != 0 || dy != 0) { panByPixels(doc.camera, dx, dy); changed = true; }
             ScreenPt mid{ cv.w * 0.5, cv.h * 0.5 };
-            if (ImGui::IsKeyDown(ImGuiKey_Equal))  input.addScrollAt(dt * 8.0, mid);
-            if (ImGui::IsKeyDown(ImGuiKey_Minus))  input.addScrollAt(-dt * 8.0, mid);
+            if (ImGui::IsKeyDown(ImGuiKey_Equal)) input.addScrollAt(dt * 8.0, mid);
+            if (ImGui::IsKeyDown(ImGuiKey_Minus)) input.addScrollAt(-dt * 8.0, mid);
+            if (ImGui::IsKeyPressed(ImGuiKey_R))  act.rebuild = true;   // hot-reload тела
         }
 
-        // ---------- действия из панели ----------
-        if (act.switchTo >= 0 && size_t(act.switchTo) < defs.size()) {
-            curIdx = size_t(act.switchTo);
-            def = &defs[curIdx];
-            applyFractal(doc, *def, ui);
-            if (tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
-                dirty = true;
+        // ---------- переключение фрактала: транзакция ----------
+        if (act.switchTo >= 0 && size_t(act.switchTo) < defs.size() && size_t(act.switchTo) != curIdx) {
+            const FractalDef& nd = defs[size_t(act.switchTo)];
+            Document trial = doc;
+            applyFractal(trial, nd, ui.exprBuf);
+            Shader trialShader;
+            if (buildInto(trial, nd, shaderRoot, trialShader, ui)) {
+                doc = std::move(trial);
+                shader = std::move(trialShader);
+                curIdx = size_t(act.switchTo);
+                def = &defs[curIdx];
+                if (def->kind == FractalKind::NewtonExpr) setExprBuf(ui, doc.expression);
+                input.resetZoom();
                 quality.resetAuto();
                 gpuTimer.invalidate();
+                dirty = true;
                 std::printf("фрактал: %s\n", def->id.c_str());
-            } else {
-                curIdx = 0; def = &defs[0];
-                applyFractal(doc, *def, ui);
             }
+            // при неудаче не меняется НИЧЕГО: ни камера, ни параметры, ни программа
         }
 
-        // if (ui.exprEdited && now - ui.lastEdit > 0.25) {   // дебаунс символьного ввода
-        //     ui.exprEdited = false;
-        //     doc.expression = ui.exprBuf;
-        //     act.rebuild = true;
-        // }
-
+        // ---------- пересборка формулы / перезагрузка тела ----------
         if (act.rebuild) {
-            if (def->kind == FractalKind::NewtonExpr)
-                doc.expression = ui.exprBuf;
-            if (tryCompileAndBuild(doc, *def, shaderRoot, shader, ui)) {
-                dirty = true;                              // uniform'ы те же — программа новая
+            Document trial = doc;
+            if (def->kind == FractalKind::NewtonExpr) trial.expression = ui.exprBuf;
+            Shader trialShader;
+            if (buildInto(trial, *def, shaderRoot, trialShader, ui)) {
+                doc = std::move(trial);
+                shader = std::move(trialShader);
                 gpuTimer.invalidate();
+                dirty = true;
             }
         }
 
@@ -277,43 +297,48 @@ int main(int argc, char** argv) {
             input.resetZoom();
             changed = true;
         }
+        if (act.paramsChanged) changed = true;
 
-        if (act.paramsChanged) changed = true;             // слайдер => интерактивное качество
-
+        // ---------- экспорт ----------
         if (act.exportNow) {
-            int ss = 1 << ui.ssIndex;
-            long long ew = (long long)ui.exportW * ss;
-            long long eh = (long long)ui.exportH * ss;
-            if (ew * eh > 64'000'000LL) {
-                ui.warning = "слишком большой кадр (>64 Mpx)";
+            ui.exportError.clear();
+            const int ss = 1 << ui.ssIndex;
+            const int maxTex = renderer.maxTextureSize();
+            const long long ew = (long long)ui.exportW * ss;
+            const long long eh = (long long)ui.exportH * ss;
+            if (ui.exportW < 1 || ui.exportH < 1) {
+                ui.exportError = "размер должен быть >= 1";
+            } else if (ew > maxTex || eh > maxTex) {
+                ui.exportError = "предел текстуры GPU: " + std::to_string(maxTex) + " px по стороне";
+            } else if (ew * eh > kMaxExportPixels) {
+                ui.exportError = "слишком большой кадр: лимит 32 Mpx";
             } else {
                 renderer.ensureTarget(int(ew), int(eh));
-                float es = float(double(ew) / cv.w);       // та же область, что на экране
-                renderer.draw(shader, makeUniforms(doc, int(ew), int(eh), es),
-                              kTileSide, /*syncTiles=*/true);
+                const float es = float(double(ew) / cv.w);
+                FractalUniforms eu = makeUniforms(doc, int(ew), int(eh), es);
+                eu.unitsPerPixel = float(doc.camera.unitsPerPixel / es);  // пиксель ЦЕЛИ
+                renderer.draw(shader, eu, kTileSide, /*syncTiles=*/true);
                 std::vector<uint8_t> px;
                 renderer.readPixels(px);
-                savePngSupersampled(ui.exportPath, ui.exportW, ui.exportH, ss, px.data());
+                if (!savePngSupersampled(ui.exportPath, ui.exportW, ui.exportH, ss, px.data()))
+                    ui.exportError = "не удалось записать файл";
                 gpuTimer.invalidate();
-                dirty = true;                              // вернуть интерактивную цель
+                dirty = true;
             }
         }
 
         if (changed) { quality.touch(now); dirty = true; }
 
-        // ---------- рендер интерактивной цели ----------
+        // ---------- интерактивный рендер ----------
         float eff = quality.effectiveScale(now, int(cv.w), int(cv.h));
         if (eff != lastEff) { lastEff = eff; gpuTimer.invalidate(); }
 
         int tw = std::max(1, int(cv.w * eff));
         int th = std::max(1, int(cv.h * eff));
 
-        // Перерисовываем тогда и только тогда, когда изменилось то, что видит шейдер.
-        // Это заодно чинит «мёртвую панель»: maxIter/coloring/слайдеры меняют doc
-        // напрямую, в обход UiActions, и раньше не помечали кадр грязным.
         FractalUniforms u = makeUniforms(doc, tw, th, eff);
         bool needDraw = dirty || !uLastValid ||
-                        std::memcmp(&u, &uLast, sizeof(u)) != 0;   // паддинга в struct нет
+                        std::memcmp(&u, &uLast, sizeof(u)) != 0;   // паддинга нет, см. static_assert
         if (needDraw) {
             renderer.ensureTarget(tw, th);
             gpuTimer.begin();
@@ -327,9 +352,6 @@ int main(int argc, char** argv) {
         if (quality.isInteracting(now) && eff < quality.baseScale)
             quality.adaptToGpuTime(gpuTimer.takeMs());
 
-        // ---------- вывод ----------
-        // Никакого renderer.present(): единственный путь картинки на экран —
-        // ImGui::Image внутри полноэкранного канваса. Второй blit давал мыло.
         imgui.prepareRender();
         imgui.finishRender();
         ctx.present();
