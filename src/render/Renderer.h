@@ -26,6 +26,7 @@ public:
     GLuint texture() const { return tex_; }
     int targetW() const { return tw_; }
     int targetH() const { return th_; }
+    int maxTextureSize() const;
 
 private:
     GLuint vao_ = 0, fbo_ = 0, tex_ = 0;

@@ -4,8 +4,9 @@
 
 enum class FractalKind { NewtonFile, NewtonExpr, Escape };
 
+// FractalRegistry.h
 struct ParamDef {
-    const char* name;
+    std::string name;
     float defRe, defIm;
     float minv, maxv;
     bool complex;

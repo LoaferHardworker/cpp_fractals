@@ -1,6 +1,7 @@
 #pragma once
 #include "core/Document.h"
 #include "app/Quality.h"
+#include "core/View.h"
 #include <string>
 
 struct FractalDef;
@@ -27,4 +28,5 @@ struct UiActions {
 
 void drawPanels(Document& doc, UiState& ui, UiActions& act,
                 const FractalDef* def, Quality& quality,
-                float gpuMs, float fps, double baseUpp);
+                float gpuMs, float fps, double baseUpp,
+                const CanvasRect& cv);

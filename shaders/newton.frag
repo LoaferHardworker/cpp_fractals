@@ -13,7 +13,7 @@ uniform float u_eps;
 uniform float u_p[16];
 uniform int   u_colorMode;
 
-// {{FUNCTION_BODY}}
+{{FUNCTION_BODY}}
 
 #ifndef FAR_DEGREE
 #  define FAR_DEGREE 0
