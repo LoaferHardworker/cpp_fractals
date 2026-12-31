@@ -378,6 +378,7 @@ Result compileNewton(const std::string& text, Symbols& syms, int maxSlots) {
     r.ok = true;
     r.glsl = out.str();
     r.newVars = g.newVars;
+    r.usedVars = g.usedVars;
     r.nonHolomorphic = g.nonHol;
     return r;
 }
