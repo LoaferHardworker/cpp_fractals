@@ -1,4 +1,4 @@
-#define FAR_DEGREE 3
+#define FAR_DEGREE 5
 #define FAR_RADIUS 1e3
 
 vec4 f_df(vec2 z) {
