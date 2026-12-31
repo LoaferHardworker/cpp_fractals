@@ -398,7 +398,6 @@ int main(int argc, char** argv) {
                 ? double(presentTimes.size() - 1) / (now - presentTimes.front())
                 : 0.0;
 
-        // fps = fps * 0.9 + (dt > 0 ? 1.0 / dt : 60.0) * 0.1;
         if (now - titleT > 0.2) {
             titleT = now;
             const char* state =
