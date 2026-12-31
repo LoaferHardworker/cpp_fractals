@@ -9,6 +9,7 @@
 #include "render/GpuTimer.h"
 #include "render/RootTracker.h"
 #include "export/PngWriter.h"
+#include "export/VideoWriter.h"
 #include "app/InputController.h"
 #include "app/Quality.h"
 #include "ui/ImGuiLayer.h"
@@ -252,6 +253,11 @@ int main(int argc, char** argv) {
     std::printf("формула: %s\n", def->id.c_str());
     std::printf("space — play/pause анимации | R — перезагрузить тело\n");
 
+    VideoWriter videoWriter;
+    bool videoExportRequested = false;
+    VideoSettings videoSettings;
+    int videoTimeParam = -1;
+
     while (!ctx.shouldClose()) {
         ctx.poll();
         double now = glfwGetTime();
@@ -401,6 +407,124 @@ int main(int argc, char** argv) {
                 gpuTimer.invalidate();
                 dirty = true;
             }
+        }
+
+        // --- экспорт видео ---
+        if (act.videoStart && ui.videoTimeParam >= 0) {
+            videoSettings.width = ui.exportW;
+            videoSettings.height = ui.exportH;
+            videoSettings.fps = ui.videoFps;
+            videoSettings.supersample = 1 << ui.ssIndex;
+            videoSettings.codec = static_cast<VideoCodec>(ui.videoCodec);
+            videoSettings.crf = ui.videoCrf;
+            videoSettings.output = ui.videoPath;
+            
+            videoTimeParam = ui.videoTimeParam;
+            ui.videoExporting = true;
+            videoExportRequested = true;
+        }
+        
+        if (act.videoCancel) {
+            videoWriter.close();
+            ui.videoExporting = false;
+            videoExportRequested = false;
+        }
+        
+        if (videoExportRequested && videoWriter.open(videoSettings)) {
+            // Сохраняем состояние
+            Document savedDoc = doc;
+            Animation savedAnim = doc.anim;
+            double savedTime = doc.anim.time;
+            
+            const int totalFrames = int(ui.videoDuration * ui.videoFps);
+            const double dt = 1.0 / ui.videoFps;
+            
+            Param& timeParam = doc.params[videoTimeParam];
+            const float minVal = timeParam.minv;
+            const float maxVal = timeParam.maxv;
+            
+            // Отключаем адаптацию, используем полное качество
+            float exportScale = 1.0f;
+            if (videoSettings.supersample > 1) {
+                exportScale = float(videoSettings.supersample);
+            }
+            
+            const int tw = int(cv.w * exportScale);
+            const int th = int(cv.h * exportScale);
+            renderer.ensureTarget(tw, th);
+            
+            std::printf("видео: %d кадров, %dx%d ss=%d\n", 
+                       totalFrames, tw, th, videoSettings.supersample);
+            
+            for (int frame = 0; frame < totalFrames; ++frame) {
+                if (act.videoCancel) break;
+                
+                // Линейная интерполяция параметра времени
+                double t = double(frame) * dt;
+                float progress = float(frame) / float(totalFrames);
+                timeParam.re = minVal + progress * (maxVal - minVal);
+                
+                // Применяем остальные треки анимации
+                applyAnimation(doc, t);
+                
+                // Рендерим
+                FractalUniforms u = makeUniforms(doc, tw, th, exportScale, &roots);
+                renderer.draw(shader, u, kTileSide, /*syncTiles=*/true);
+                
+                // Читаем пиксели
+                std::vector<uint8_t> px;
+                renderer.readPixels(px);
+                
+                // Суперсэмплинг если нужно
+                std::vector<uint8_t> finalPx;
+                if (videoSettings.supersample > 1) {
+                    finalPx.resize(size_t(ui.exportW) * ui.exportH * 4);
+                    // Даунсемплинг (тот же, что в PngWriter)
+                    const int ss = videoSettings.supersample;
+                    for (int y = 0; y < ui.exportH; ++y) {
+                        for (int x = 0; x < ui.exportW; ++x) {
+                            float acc[3] = {0.f, 0.f, 0.f};
+                            for (int j = 0; j < ss; ++j) {
+                                for (int i = 0; i < ss; ++i) {
+                                    int sy = (ui.exportH - 1 - y) * ss + j;
+                                    int sx = x * ss + i;
+                                    const uint8_t* p = &px[(sy * tw + sx) * 4];
+                                    acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2];
+                                }
+                            }
+                            uint8_t* d = &finalPx[(size_t(y) * ui.exportW + x) * 4];
+                            d[0] = uint8_t(acc[0] / (ss * ss));
+                            d[1] = uint8_t(acc[1] / (ss * ss));
+                            d[2] = uint8_t(acc[2] / (ss * ss));
+                            d[3] = 255;
+                        }
+                    }
+                    videoWriter.writeFrame(finalPx.data(), ui.exportW, ui.exportH);
+                } else {
+                    videoWriter.writeFrame(px.data(), tw, th);
+                }
+                
+                ui.videoProgress = float(frame + 1) / float(totalFrames);
+                
+                // Обрабатываем события (чтобы UI обновлялся)
+                ctx.poll();
+                if (ctx.shouldClose()) { act.videoCancel = true; break; }
+            }
+            
+            videoWriter.close();
+            
+            // Восстанавливаем состояние
+            doc = savedDoc;
+            doc.anim = savedAnim;
+            doc.anim.time = savedTime;
+            applyAnimation(doc, savedTime);
+            
+            ui.videoExporting = false;
+            videoExportRequested = false;
+            dirty = true;
+            
+            std::printf("видео сохранено: %s (%d кадров)\n", 
+                       videoSettings.output.c_str(), totalFrames);
         }
 
         if (changed) { quality.touch(now); dirty = true; }

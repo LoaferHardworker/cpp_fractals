@@ -263,4 +263,55 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     }
 
     ImGui::End();
+
+        // --- экспорт видео ---
+    ImGui::SeparatorText("export video");
+    
+    if (doc.params.empty()) {
+        ImGui::TextDisabled("нет параметров для анимации");
+    } else {
+        ImGui::TextDisabled("параметр времени:");
+        
+        // Комбо с именами параметров
+        std::vector<const char*> names;
+        names.push_back("(none)");
+        for (const auto& p : doc.params) names.push_back(p.name.c_str());
+        
+        int selected = ui.videoTimeParam + 1;  // +1 из-за "(none)"
+        if (ImGui::Combo("time param", &selected, names.data(), names.size())) {
+            ui.videoTimeParam = selected - 1;
+        }
+        
+        if (ui.videoTimeParam >= 0) {
+            const Param& p = doc.params[ui.videoTimeParam];
+            ImGui::TextDisabled("%.3f → %.3f", p.minv, p.maxv);
+        }
+        
+        ImGui::SliderFloat("duration (s)", &ui.videoDuration, 0.5f, 60.0f, "%.1f");
+        ImGui::SliderInt("fps", &ui.videoFps, 24, 60);
+        
+        const char* codecs[] = {"H.264 (MP4)", "VP9 (WebM)", "PNG sequence"};
+        ImGui::Combo("codec", &ui.videoCodec, codecs, 3);
+        
+        if (ui.videoCodec != 2) {  // не PNG
+            ImGui::SliderInt("CRF (quality)", &ui.videoCrf, 0, 51);
+            ImGui::SameLine();
+            ImGui::TextDisabled(ui.videoCrf < 18 ? "(lossless)" : 
+                               ui.videoCrf > 28 ? "(low)" : "");
+        }
+        
+        ImGui::InputText("output", ui.videoPath, sizeof(ui.videoPath));
+        
+        const int totalFrames = int(ui.videoDuration * ui.videoFps);
+        ImGui::TextDisabled("= %d frames", totalFrames);
+        
+        if (!ui.videoExporting) {
+            if (ImGui::Button("Export Video") && ui.videoTimeParam >= 0) {
+                act.videoStart = true;
+            }
+        } else {
+            ImGui::ProgressBar(ui.videoProgress);
+            if (ImGui::Button("Cancel")) act.videoCancel = true;
+        }
+    }
 }

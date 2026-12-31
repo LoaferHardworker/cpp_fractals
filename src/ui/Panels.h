@@ -17,6 +17,16 @@ struct UiState {
     bool lockAspect = true;
     bool exportSizeInit = false; // первый кадр подставляет размер канваса
     char exportPath[512] = "export.png";
+
+    // --- видео ---
+    int videoTimeParam = -1;       // индекс в doc.params, -1 = нет
+    float videoDuration = 4.0f;    // секунды
+    int videoFps = 30;
+    int videoCodec = 0;            // 0=H264, 1=VP9, 2=PNG
+    int videoCrf = 23;
+    char videoPath[256] = "video.mp4";
+    bool videoExporting = false;
+    float videoProgress = 0.0f;    // 0..
 };
 
 struct UiActions {
@@ -26,6 +36,9 @@ struct UiActions {
     bool resetView = false;
     bool exportNow = false;
     bool animScrubbed = false;   // время перемотали вручную — применить без advance
+
+    bool videoStart = false;
+    bool videoCancel = false;
 };
 
 void drawPanels(Document& doc, UiState& ui, UiActions& act,
