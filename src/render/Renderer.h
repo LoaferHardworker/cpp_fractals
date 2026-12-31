@@ -14,11 +14,13 @@ struct FractalUniforms {
     float eps;
     float p[16];
     int   colorMode;
+    float roots[32];      // 16 пар; мёртвые слоты = 1e30
+    float rootTol;
 };
 
 // main.cpp сравнивает uniforms через memcmp. Это законно, только пока нет паддинга.
 // Добавишь поле — static_assert упадёт и заставит пересмотреть сравнение.
-static_assert(sizeof(FractalUniforms) == 4 * (2 + 2 + 1 + 1 + 1 + 1 + 16 + 1),
+static_assert(sizeof(FractalUniforms) == 4 * (2 + 2 + 1 + 1 + 1 + 1 + 16 + 1 + 32 + 1),
               "FractalUniforms: изменилась раскладка, memcmp больше не годится");
 static_assert(std::is_trivially_copyable<FractalUniforms>::value, "нужен trivially copyable");
 

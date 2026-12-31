@@ -93,3 +93,4 @@ GLint Shader::loc(const char* name) const {
 void Shader::set1i(const char* n, int v) const { glUniform1i(loc(n), v); }
 void Shader::set1f(const char* n, float v) const { glUniform1f(loc(n), v); }
 void Shader::set2f(const char* n, float x, float y) const { glUniform2f(loc(n), x, y); }
+void Shader::set2fv(const char* n, int count, const float* v) const { glUniform2fv(loc(n), count, v); }

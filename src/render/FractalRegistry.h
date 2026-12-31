@@ -26,3 +26,6 @@ void scanFractals(const std::string& shaderRoot);
 std::vector<FractalDef>& fractalRegistry();
 std::string buildFragmentSource(const FractalDef& def, const std::string& shaderRoot,
                                 const std::string& exprBody = "");
+
+std::string buildProbeSource(const FractalDef& def, const std::string& shaderRoot,
+                             const std::string& exprBody = "");

@@ -7,6 +7,7 @@
 #include "render/Renderer.h"
 #include "render/FractalRegistry.h"
 #include "render/GpuTimer.h"
+#include "render/RootTracker.h"
 #include "export/PngWriter.h"
 #include "app/InputController.h"
 #include "app/Quality.h"
@@ -28,24 +29,44 @@
 static constexpr int kTileSide = 512;
 static constexpr long long kMaxExportPixels = 32'000'000LL;   // ~128 МБ текстура + readback
 
-static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float effScale) {
+// Заполняет u_p[] из параметров модели. Используется и для экрана, и для пробы корней.
+static void fillParamSlots(const Document& doc, float* out) {
+    for (int i = 0; i < 16; ++i) out[i] = 0.f;
+    for (const auto& p : doc.params) {
+        if (p.slot < 0 || p.slot >= Document::kMaxSlots) continue;
+        out[p.slot] = p.re;
+        if (p.kind == ParamKind::Complex && p.slot + 1 < Document::kMaxSlots)
+            out[p.slot + 1] = p.im;
+    }
+}
+
+// effScale задаёт unitsPerPixel цели так, чтобы видимая область не менялась
+// при переключении качества. Для экспорта вызывающий подменяет это на пиксель ЦЕЛИ.
+static FractalUniforms makeUniforms(const Document& doc, int tw, int th, float effScale,
+                                    const RootTracker* roots) {
     FractalUniforms u{};
     u.res[0] = float(tw);
     u.res[1] = float(th);
     u.center[0] = float(doc.camera.cx);
     u.center[1] = float(doc.camera.cy);
     u.scale = float(doc.camera.unitsPerPixel / effScale);
-    // Для экрана это пиксель КАНВАСА: картинка обязана быть одинаковой при 0.45x и 1x.
-    // Для экспорта main подменяет это на пиксель ЦЕЛИ.
     u.unitsPerPixel = float(doc.camera.unitsPerPixel);
     u.maxIter = doc.maxIter;
     u.eps = doc.eps;
-    u.colorMode = doc.colorMode;
-    for (const auto& p : doc.params) {
-        if (p.slot < 0 || p.slot >= Document::kMaxSlots) continue;
-        u.p[p.slot] = p.re;
-        if (p.kind == ParamKind::Complex && p.slot + 1 < Document::kMaxSlots)
-            u.p[p.slot + 1] = p.im;
+    fillParamSlots(doc, u.p);
+
+    // Нет слежения за корнями -> раскраска «roots» недоступна, переключаем на phase.
+    const bool usable = roots && roots->ok();
+    u.colorMode = (doc.colorMode == 0 && !usable) ? 1 : doc.colorMode;
+
+    // Порог классификации: половина пикселя или абсолютный минимум,
+    // чтобы при глубоком зуме не матчить шум.
+    u.rootTol = std::max(2e-3f, 0.5f * u.unitsPerPixel);
+
+    if (usable) {
+        std::memcpy(u.roots, roots->xy(), sizeof(u.roots));
+    } else {
+        for (float& v : u.roots) v = RootTracker::kDead;
     }
     return u;
 }
@@ -77,9 +98,10 @@ static void applyFractal(Document& doc, const FractalDef& def, const char* exprT
         doc.params[0].reserved = true;
 }
 
-// Компилирует в переданные (пробные) doc/shader. Вызывающий коммитит их только при true.
+// Компилирует в переданные (пробные) doc/shader/probeShader.
+// Вызывающий коммитит их только при true. При ошибке пробы — warning, не fatal.
 static bool buildInto(Document& doc, const FractalDef& def, const std::string& shaderRoot,
-                      Shader& outShader, UiState& ui) {
+                      Shader& outShader, Shader& outProbe, UiState& ui) {
     ui.compileError.clear();
     ui.errorPos = -1;
     ui.warning.clear();
@@ -156,6 +178,14 @@ static bool buildInto(Document& doc, const FractalDef& def, const std::string& s
         ui.compileError = "shader compilation failed (see console)";
         return false;
     }
+
+    // Проба корней — опциональна. Если не собралась, основной шейдер остаётся рабочим,
+    // раскраска «roots» автоматически переключается на «phase».
+    if (def.kind != FractalKind::Escape) {
+        std::string pfs = buildProbeSource(def, shaderRoot, body);
+        if (pfs.empty() || !outProbe.build(vs, pfs))
+            ui.warning = "probe shader failed — root tracking disabled";
+    }
     return true;
 }
 
@@ -189,8 +219,11 @@ int main(int argc, char** argv) {
     setExprBuf(ui, doc.expression);
 
     Renderer renderer; renderer.init();
-    Shader shader;
-    if (!buildInto(doc, *def, shaderRoot, shader, ui)) {
+    Shader shader, probeShader;
+    RootTracker roots;
+    if (!roots.init()) std::printf("RootTracker недоступен, раскраска roots -> phase\n");
+
+    if (!buildInto(doc, *def, shaderRoot, shader, probeShader, ui)) {
         std::fprintf(stderr, "стартовый шейдер не собрался: %s\n", ui.compileError.c_str());
         ctx.shutdown(); return 1;
     }
@@ -212,6 +245,9 @@ int main(int argc, char** argv) {
     std::deque<double> presentTimes;      // метки реально показанных кадров
     double wallFps = 0.0;                 // частота показа, окно 1 с
     const double baseUpp = Camera{}.unitsPerPixel;
+
+    bool forceDiscover = true;            // первый discover сразу после старта/смены фрактала
+    double lastDiscover = -1e9;           // время последнего discover
 
     std::printf("формула: %s\n", def->id.c_str());
     std::printf("space — play/pause анимации | R — перезагрузить тело\n");
@@ -283,16 +319,19 @@ int main(int argc, char** argv) {
             const FractalDef& nd = defs[size_t(act.switchTo)];
             Document trial = doc;
             applyFractal(trial, nd, ui.exprBuf);
-            Shader trialShader;
-            if (buildInto(trial, nd, shaderRoot, trialShader, ui)) {
+            Shader trialShader, trialProbe;
+            if (buildInto(trial, nd, shaderRoot, trialShader, trialProbe, ui)) {
                 doc = std::move(trial);
                 shader = std::move(trialShader);
+                probeShader = std::move(trialProbe);
                 curIdx = size_t(act.switchTo);
                 def = &defs[curIdx];
                 if (def->kind == FractalKind::NewtonExpr) setExprBuf(ui, doc.expression);
                 input.resetZoom();
                 quality.resetAuto();
                 gpuTimer.invalidate();
+                roots.reset();              // новый фрактал — новые корни
+                forceDiscover = true;
                 dirty = true;
                 std::printf("фрактал: %s\n", def->id.c_str());
             }
@@ -303,11 +342,13 @@ int main(int argc, char** argv) {
         if (act.rebuild) {
             Document trial = doc;
             if (def->kind == FractalKind::NewtonExpr) trial.expression = ui.exprBuf;
-            Shader trialShader;
-            if (buildInto(trial, *def, shaderRoot, trialShader, ui)) {
+            Shader trialShader, trialProbe;
+            if (buildInto(trial, *def, shaderRoot, trialShader, trialProbe, ui)) {
                 doc = std::move(trial);      // треки переезжают вместе с параметрами
                 shader = std::move(trialShader);
+                probeShader = std::move(trialProbe);
                 gpuTimer.invalidate();
+                forceDiscover = true;       // формула сменилась — пересканировать корни
                 dirty = true;
             }
         }
@@ -318,6 +359,11 @@ int main(int argc, char** argv) {
             input.resetZoom();
             changed = true;
         }
+        // if (act.resetRoots) {
+        //     roots.reset();
+        //     forceDiscover = true;
+        //     dirty = true;
+        // }
         if (act.paramsChanged) changed = true;
 
         // ---------- анимация: чистая функция t; quality.touch НЕ зовём ----------
@@ -344,8 +390,9 @@ int main(int argc, char** argv) {
             } else {
                 renderer.ensureTarget(int(ew), int(eh));
                 const float es = float(double(ew) / cv.w);
-                FractalUniforms eu = makeUniforms(doc, int(ew), int(eh), es);
+                FractalUniforms eu = makeUniforms(doc, int(ew), int(eh), es, &roots);
                 eu.unitsPerPixel = float(doc.camera.unitsPerPixel / es);  // пиксель ЦЕЛИ
+                eu.rootTol = std::max(2e-3f, 0.5f * eu.unitsPerPixel);
                 renderer.draw(shader, eu, kTileSide, /*syncTiles=*/true);
                 std::vector<uint8_t> px;
                 renderer.readPixels(px);
@@ -369,7 +416,31 @@ int main(int argc, char** argv) {
         int tw = std::max(1, int(cv.w * eff));
         int th = std::max(1, int(cv.h * eff));
 
-        FractalUniforms u = makeUniforms(doc, tw, th, eff);
+        // uniforms БЕЗ учёта корней — для проверки «изменились ли входные данные».
+        // Проба запускается только когда что-то реально изменилось; иначе idle = 0 GPU.
+        FractalUniforms uBase = makeUniforms(doc, tw, th, eff, &roots);
+        bool inputsChanged = dirty || !uLastValid ||
+                             std::memcmp(&uBase, &uLast, sizeof(uBase)) != 0;
+
+        // --- проба корней: refine каждый redraw, discover раз в 0.25 с или по флагу ---
+        if (inputsChanged && def->kind != FractalKind::Escape && roots.ok() && probeShader.valid()) {
+            RootProbeInput pp;
+            pp.center[0] = float(doc.camera.cx);
+            pp.center[1] = float(doc.camera.cy);
+            pp.span = float(std::max(cv.w, cv.h) * doc.camera.unitsPerPixel);
+            bool empty = roots.aliveCount() == 0;
+            if (empty) { pp.center[0] = pp.center[1] = 0.f; pp.span = 8.0f; }  // глубокий зум: ищем у нуля
+            pp.maxIter = std::min(1024, doc.maxIter * 2);
+            pp.eps = 1e-7f;
+            fillParamSlots(doc, pp.p);
+
+            bool doDiscover = forceDiscover || empty || (now - lastDiscover > 0.25);
+            roots.update(probeShader, pp, doDiscover);
+            if (doDiscover) { lastDiscover = now; forceDiscover = false; }
+        }
+
+        // Перечитать uniforms ПОСЛЕ пробы: корни могли переехать, memcmp подхватит.
+        FractalUniforms u = makeUniforms(doc, tw, th, eff, &roots);
         bool needDraw = dirty || !uLastValid ||
                         std::memcmp(&u, &uLast, sizeof(u)) != 0;   // паддинга нет, см. static_assert
         if (needDraw) {
@@ -411,10 +482,10 @@ int main(int argc, char** argv) {
 
             char buf[512];
             std::snprintf(buf, sizeof(buf),
-                "%s | z=(%.6g, %.6g) | zoom %.4g | %.2fx | present %.0f fps | gpu %.1f ms | %s%s%s",
+                "%s | z=(%.6g, %.6g) | zoom %.4g | %.2fx | present %.0f fps | gpu %.1f ms | roots %d | %s%s%s",
                 def->id.c_str(), input.mouseWorld().x, input.mouseWorld().y,
                 baseUpp / doc.camera.unitsPerPixel, eff,
-                wallFps, gpuTimer.lastMs(), state, animBuf,
+                wallFps, gpuTimer.lastMs(), roots.aliveCount(), state, animBuf,
                 atPrecisionLimit(doc.camera) ? " | [LIMIT]" : "");
             glfwSetWindowTitle(ctx.window(), buf);
         }

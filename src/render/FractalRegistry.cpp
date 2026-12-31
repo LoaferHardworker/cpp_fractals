@@ -128,3 +128,11 @@ std::string buildFragmentSource(const FractalDef& def, const std::string& shader
     src.replace(pos, marker.size(), body);
     return src;
 }
+
+std::string buildProbeSource(const FractalDef& def, const std::string& shaderRoot,
+                             const std::string& exprBody) {
+    if (def.kind == FractalKind::Escape) return {};   // у escape нет корней
+    FractalDef probe = def;
+    probe.fragTemplate = "roots.frag";
+    return buildFragmentSource(probe, shaderRoot, exprBody);
+}

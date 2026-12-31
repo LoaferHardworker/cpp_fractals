@@ -33,6 +33,7 @@ public:
     void set1i(const char*, int) const;
     void set1f(const char*, float) const;
     void set2f(const char*, float, float) const;
+    void set2fv(const char*, int count, const float*) const;
 
 private:
     GLuint prog_ = 0;

@@ -49,6 +49,7 @@ add_executable(cpp_fractals
   src/render/Renderer.cpp
   src/render/FractalRegistry.cpp
   src/render/GpuTimer.cpp
+  src/render/RootTracker.cpp
   src/export/PngWriter.cpp
   src/ui/ImGuiLayer.cpp
   src/ui/Panels.cpp
