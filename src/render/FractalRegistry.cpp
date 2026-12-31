@@ -14,27 +14,17 @@ static std::vector<ParamDef> parseParams(const std::string& body) {
     std::istringstream in(body);
     std::string line;
     while (std::getline(in, line)) {
-        auto pos = line.find("@param");
+        auto pos = line.find("// @param");
         if (pos == std::string::npos) continue;
-        std::istringstream ls(line.substr(pos + 6));
-        std::vector<std::string> t; std::string s;
-        while (ls >> s) t.push_back(s);
-        if (t.size() < 4) continue;
-        bool cx = (t.back() == "complex");
-        ParamDef d{};
-        d.name = t[0];
-        try {
-            if (cx && t.size() == 6) {          // name re im min max complex
-                d.defRe = std::stof(t[1]); d.defIm = std::stof(t[2]);
-                d.minv  = std::stof(t[3]); d.maxv  = std::stof(t[4]);
-                d.complex = true;
-            } else if (!cx && t.size() == 4) {  // name re min max
-                d.defRe = std::stof(t[1]); d.defIm = 0.f;
-                d.minv  = std::stof(t[2]); d.maxv  = std::stof(t[3]);
-            } else continue;
-        } catch (...) { continue; }
-        if (d.minv >= d.maxv) { d.minv = -2.f; d.maxv = 2.f; }
-        out.push_back(d);
+        std::istringstream ls(line.substr(pos + 9));
+        std::string name;
+        float defR = 1.f, minv = -2.f, maxv = 2.f;
+        bool cmplx = false;
+        ls >> name >> defR >> minv >> maxv;
+        std::string tag;
+        if (ls >> tag && tag == "complex") cmplx = true;
+        if (!name.empty())
+            out.push_back({name.c_str(), defR, 0.f, minv, maxv, cmplx});
     }
     return out;
 }

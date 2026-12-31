@@ -7,8 +7,7 @@
 
 void drawPanels(Document& doc, UiState& ui, UiActions& act,
                 const FractalDef* def, Quality& quality,
-                float gpuMs, float fps, double baseUpp,
-                const CanvasRect& cv) {
+                float gpuMs, float fps, double baseUpp) {
     auto& defs = fractalRegistry();
 
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_FirstUseEver);
@@ -140,11 +139,6 @@ void drawPanels(Document& doc, UiState& ui, UiActions& act,
     const char* ssLabels[] = {"1x", "2x", "4x"};
     ImGui::Combo("supersample", &ui.ssIndex, ssLabels, 3);
     ImGui::InputText("file", ui.exportPath, sizeof(ui.exportPath));
-        if (ImGui::Button("Match canvas")) {
-        double ratio = cv.h / std::max(cv.w, 1.0);
-        ui.exportH = std::max(1, int(std::round(ui.exportW * ratio)));
-    }
-    ImGui::SameLine();
     if (ImGui::Button("Export PNG")) act.exportNow = true;
 
     ImGui::End();

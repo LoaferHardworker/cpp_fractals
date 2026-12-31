@@ -47,8 +47,6 @@ static bool applyFractal(Document& doc, const FractalDef& def, UiState& ui) {
     doc.fractalId = def.id;
     doc.maxIter = def.defaultMaxIter;
     doc.camera.unitsPerPixel = def.defaultUpp;
-    doc.camera.cx = 0.0;
-    doc.camera.cy = 0.0;
     doc.params.clear();
     for (const auto& pd : def.params) {
         Param p;
@@ -194,6 +192,7 @@ int main(int argc, char** argv) {
         imgui.beginFrame();
         ImGuiIO& io = ImGui::GetIO();
         UiActions act;
+        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp);
 
         // ---------- UI: канвас = фоновое окно во весь экран ----------
         // Размер задаём КАЖДЫЙ кадр явно: окно ImGui без явного размера
@@ -219,7 +218,6 @@ int main(int argc, char** argv) {
         bool hovered = ImGui::IsItemHovered();
         ImGui::End();
         ImGui::PopStyleVar();
-        drawPanels(doc, ui, act, def, quality, gpuTimer.lastMs(), float(fps), baseUpp, cv);
 
         // ---------- ввод ----------
         InputFrame in;
@@ -255,7 +253,6 @@ int main(int argc, char** argv) {
             } else {
                 curIdx = 0; def = &defs[0];
                 applyFractal(doc, *def, ui);
-                tryCompileAndBuild(doc, *def, shaderRoot, shader, ui);   // ← добавить
             }
         }
 
@@ -283,25 +280,22 @@ int main(int argc, char** argv) {
 
         if (act.paramsChanged) changed = true;             // слайдер => интерактивное качество
 
-                if (act.exportNow) {
+        if (act.exportNow) {
             int ss = 1 << ui.ssIndex;
-            int maxTex = renderer.maxTextureSize();
-            ui.exportW = std::clamp(ui.exportW, 1, maxTex / std::max(ss, 1));
-            ui.exportH = std::clamp(ui.exportH, 1, maxTex / std::max(ss, 1));
             long long ew = (long long)ui.exportW * ss;
             long long eh = (long long)ui.exportH * ss;
-            if (ew > maxTex || eh > maxTex || ew * eh > 64'000'000LL) {
-                ui.warning = "кадр слишком большой (лимит " + std::to_string(maxTex) + "px или 64 Mpx)";
+            if (ew * eh > 64'000'000LL) {
+                ui.warning = "слишком большой кадр (>64 Mpx)";
             } else {
                 renderer.ensureTarget(int(ew), int(eh));
-                float es = float(double(ew) / cv.w);
+                float es = float(double(ew) / cv.w);       // та же область, что на экране
                 renderer.draw(shader, makeUniforms(doc, int(ew), int(eh), es),
                               kTileSide, /*syncTiles=*/true);
                 std::vector<uint8_t> px;
                 renderer.readPixels(px);
                 savePngSupersampled(ui.exportPath, ui.exportW, ui.exportH, ss, px.data());
                 gpuTimer.invalidate();
-                dirty = true;
+                dirty = true;                              // вернуть интерактивную цель
             }
         }
 

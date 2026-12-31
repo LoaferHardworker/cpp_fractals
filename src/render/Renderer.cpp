@@ -91,9 +91,3 @@ bool Renderer::readPixels(std::vector<uint8_t>& out) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     return true;
 }
-
-int Renderer::maxTextureSize() const {
-    GLint m = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m);
-    return std::max(m, 1);
-}
